@@ -81,7 +81,7 @@ func TestUnlockStoresDocument(t *testing.T) {
 	}
 	e := newEnv(t, nil)
 	// The sample is a scan, so this one really runs OCR.
-	e.in.cfg.OCR = ocr.Config{Languages: "eng", DPI: 150, Jobs: 2, PSM: 3}
+	e.setCfg(func(c *Config) { c.OCR = ocr.Config{Languages: "eng", DPI: 150, Jobs: 2, PSM: 3} })
 	task := e.submitAndWait(lockedSample(t, e.dir))
 	next, err := e.in.Unlock(e.ctx, task.ID, "geheim")
 	if err != nil {

@@ -449,8 +449,10 @@ func (in *Ingester) consume(ctx context.Context, t *Task) (int64, error) {
 	if created == "" {
 		created = time.Now().Format("2006-01-02")
 	}
+	// The AI read the letter; its title beats the file name, which is
+	// usually what a scanner made up. A title given on upload wins.
 	title := strings.TrimSpace(o.Title)
-	if title == "" && ai.Title != "" && isJunkName(t.File) {
+	if title == "" {
 		title = ai.Title
 	}
 	if title == "" {
@@ -464,7 +466,7 @@ func (in *Ingester) consume(ctx context.Context, t *Task) (int64, error) {
 		b, _ := json.Marshal(aiRetry{
 			Sender: o.CorrespondentID == nil && !classify.Strong(pred.CorrespondentFrom), SenderWas: pred.CorrespondentID,
 			Type: o.DocumentTypeID == nil && !classify.Strong(pred.DocumentTypeFrom), TypeWas: pred.DocumentTypeID,
-			Title: strings.TrimSpace(o.Title) == "" && isJunkName(t.File), TitleWas: title,
+			Title: strings.TrimSpace(o.Title) == "", TitleWas: title,
 			Date: o.Created == "", DateWas: created,
 		})
 		retry = string(b)
@@ -646,12 +648,6 @@ func (in *Ingester) Relocate(ctx context.Context, id int64) error {
 	return nil
 }
 
-// isJunkName reports whether a file name says nothing, like scan_0001.pdf.
-func isJunkName(file string) bool {
-	name := strings.TrimSuffix(filepath.Base(file), filepath.Ext(file))
-	return junkName.MatchString(strings.TrimSpace(strings.ReplaceAll(name, "_", " ")))
-}
-
 // AIEnabled reports whether a language model is configured.
 func (in *Ingester) AIEnabled() bool { return in.conf().LLM != nil }
 
@@ -702,9 +698,15 @@ func (in *Ingester) aiSuggest(ctx context.Context, model *llm.Client, text strin
 
 var junkName = regexp.MustCompile(`(?i)^(scan|scanned|img|image|dsc|pxl|doc|document|dokument|file|untitled|page|seite|brn[0-9a-f]+)?[\s_\-.]*[\d\s_\-.]*$`)
 
-func (in *Ingester) guessTitle(ctx context.Context, file, text string, p classify.Prediction) string {
+// fileTitle is the title a file name gives: "Fahrrad_Reparatur.pdf" is
+// "Fahrrad Reparatur".
+func fileTitle(file string) string {
 	name := strings.TrimSuffix(filepath.Base(file), filepath.Ext(file))
-	name = strings.TrimSpace(strings.NewReplacer("_", " ").Replace(name))
+	return strings.TrimSpace(strings.NewReplacer("_", " ").Replace(name))
+}
+
+func (in *Ingester) guessTitle(ctx context.Context, file, text string, p classify.Prediction) string {
+	name := fileTitle(file)
 	if name != "" && !junkName.MatchString(name) {
 		return name
 	}

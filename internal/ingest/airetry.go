@@ -29,6 +29,7 @@ type aiRetry struct {
 var AIRetryEvery = 2 * time.Minute
 
 func (in *Ingester) retryAILoop(ctx context.Context) {
+	in.markFileTitles(ctx)
 	tick := time.NewTicker(AIRetryEvery)
 	defer tick.Stop()
 	for {
@@ -128,4 +129,46 @@ func (in *Ingester) RetryAI(ctx context.Context) int {
 
 func pathFields(a store.AIApply) bool {
 	return a.Title != "" || a.Created != "" || a.SetSender || a.SetType
+}
+
+// Until r8, a file name with words in it was used as the title even when
+// the AI had a better one. Inbox documents still titled after their file
+// get the AI's title, once.
+const fileTitlesFixed = "ai_titles_for_file_names"
+
+func (in *Ingester) markFileTitles(ctx context.Context) {
+	if in.conf().LLM == nil {
+		return // try again on a start with AI on
+	}
+	if _, done, err := in.store.Setting(ctx, fileTitlesFixed); err != nil || done {
+		return
+	}
+	in.markFileTitlesNow(ctx)
+	in.store.SetSetting(ctx, fileTitlesFixed, "done")
+}
+
+func (in *Ingester) markFileTitlesNow(ctx context.Context) {
+	docs, err := in.store.InboxTitles(ctx)
+	if err != nil {
+		in.log.Error("looking for titles taken from file names", "err", err)
+		return
+	}
+	n := 0
+	for _, d := range docs {
+		if d.Title != fileTitle(d.OriginalName) {
+			continue // the AI's or someone's own title
+		}
+		var want aiRetry
+		if d.AIRetry != "" && json.Unmarshal([]byte(d.AIRetry), &want) != nil {
+			continue
+		}
+		want.Title, want.TitleWas = true, d.Title
+		b, _ := json.Marshal(want)
+		if err := in.store.SetAIRetry(ctx, d.ID, string(b)); err == nil {
+			n++
+		}
+	}
+	if n > 0 {
+		in.log.Info("asking the AI for titles of documents named after their file", "count", n)
+	}
 }

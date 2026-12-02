@@ -102,3 +102,28 @@ func (s *Store) ApplyAI(ctx context.Context, id int64, a AIApply) (bool, error) 
 	}
 	return changed, tx.Commit()
 }
+
+// InboxTitle is a document in the inbox with its title and file name.
+type InboxTitle struct {
+	ID                  int64
+	Title, OriginalName string
+	AIRetry             string
+}
+
+// InboxTitles lists the documents in the inbox (not in the trash).
+func (s *Store) InboxTitles(ctx context.Context) ([]InboxTitle, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT id, title, original_name, ai_retry FROM documents WHERE inbox=1 AND deleted='' ORDER BY id`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []InboxTitle
+	for rows.Next() {
+		var t InboxTitle
+		if err := rows.Scan(&t.ID, &t.Title, &t.OriginalName, &t.AIRetry); err != nil {
+			return nil, err
+		}
+		out = append(out, t)
+	}
+	return out, rows.Err()
+}

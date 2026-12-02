@@ -201,8 +201,9 @@ It suggests sender, type, title and date. A sender you already have is
 filled in directly, even if the letter spells it differently ("Stadtwerke
 Musterstadt GmbH" and "Stadtwerke Musterstadt" are the same). A new sender
 is only pre-filled and gets created when you press Done, so your list
-doesn't fill up with junk. Scanner file names like `scan_0042.pdf` get a
-proper title.
+doesn't fill up with junk. The title comes from the AI too; the file name
+is only used when there is no AI answer (a title you give when uploading
+always wins).
 
 With qwen3.6:35b-a3b on a 12 GB GPU this takes a second or two per document
 once the model is loaded (loading takes about 10 seconds).

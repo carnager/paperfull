@@ -197,8 +197,8 @@ func TestAIMatchesExistingNames(t *testing.T) {
 	if name(d.DocumentType) != "Rechnung" {
 		t.Errorf("'Stromrechnung' should land on the existing type 'Rechnung', got %q", name(d.DocumentType))
 	}
-	if d.Title != "Strom 2025" {
-		t.Errorf("a meaningful file name should be kept, got %q", d.Title)
+	if d.Title != "Jahresrechnung Strom" {
+		t.Errorf("the AI's title should beat the file name, got %q", d.Title)
 	}
 }
 
@@ -256,9 +256,16 @@ func TestWithoutAIStillWorks(t *testing.T) {
 
 func TestAIDownDoesNotBlock(t *testing.T) {
 	e := newEnv(t, nil)
-	e.in.cfg.LLM = llm.New("http://127.0.0.1:1", "fake")
+	e.setCfg(func(c *Config) { c.LLM = llm.New("http://127.0.0.1:1", "fake") })
 	d := e.add("letter.txt", insurance)
 	if d.ID == 0 || d.Created != "2026-10-15" {
 		t.Errorf("document should be stored normally, got %+v", d)
 	}
+}
+
+// setCfg changes the configuration while the ingester runs.
+func (e *env) setCfg(f func(*Config)) {
+	e.in.cfgMu.Lock()
+	defer e.in.cfgMu.Unlock()
+	f(&e.in.cfg)
 }

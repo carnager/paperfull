@@ -122,7 +122,7 @@ func TestShutdownMidwayKeepsUpload(t *testing.T) {
 		t.Fatalf("upload should still be queued: %v", left)
 	}
 
-	e.in.cfg.LLM = nil
+	e.setCfg(func(c *Config) { c.LLM = nil })
 	e.restart()
 	if got := e.wait(task.ID); got.Status != StatusDone {
 		t.Fatalf("after restart: %s %s", got.Status, got.Error)
@@ -138,7 +138,9 @@ func TestUnlockFailureKeepsLockedPDF(t *testing.T) {
 	}
 	e := newEnv(t, nil)
 	good := ocr.Config{Languages: "eng", DPI: 150, Jobs: 2, PSM: 3}
-	e.in.cfg.OCR = ocr.Config{Languages: "no-such-language", DPI: 150, Jobs: 1, PSM: 3, Mode: "always"}
+	e.setCfg(func(c *Config) {
+		c.OCR = ocr.Config{Languages: "no-such-language", DPI: 150, Jobs: 1, PSM: 3, Mode: "always"}
+	})
 	task := e.submitAndWait(lockedSample(t, e.dir))
 	if task.Status != StatusPassword {
 		t.Fatalf("status %s", task.Status)
@@ -160,7 +162,7 @@ func TestUnlockFailureKeepsLockedPDF(t *testing.T) {
 	}
 
 	// Fixed (here: OCR works again), it can be unlocked once more.
-	e.in.cfg.OCR = good
+	e.setCfg(func(c *Config) { c.OCR = good })
 	next, err = e.in.Unlock(e.ctx, task.ID, "geheim")
 	if err != nil {
 		t.Fatal(err)

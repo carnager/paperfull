@@ -100,3 +100,45 @@ func TestAIGateUrgentFirst(t *testing.T) {
 		t.Fatal("gate stuck")
 	}
 }
+
+func TestFileNameTitlesGetAITitle(t *testing.T) {
+	e := newEnv(t, aiAnswers{"Hausrat": {Title: "Beitragsanpassung Hausrat"}})
+	// The once-per-archive pass on start has run (on an empty archive).
+	for deadline := time.Now().Add(5 * time.Second); ; {
+		if _, done, _ := e.st.Setting(e.ctx, fileTitlesFixed); done {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("pass on start didn't run")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	// As older versions stored them: titled after the file.
+	add := func(file, title string) int64 {
+		id, err := e.st.InsertDocument(e.ctx, store.NewDocument{Title: title, Content: insurance, Created: "2026-10-15",
+			Checksum: file, OriginalName: file, Inbox: true})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return id
+	}
+	byFile := add("2021-06-01-E79221E3X114452_01212024.pdf", "2021-06-01-E79221E3X114452 01212024")
+	own := add("x.pdf", "Typed by me")
+
+	e.in.markFileTitlesNow(e.ctx)
+	e.in.RetryAI(e.ctx)
+	if d, _ := e.st.GetDocument(e.ctx, byFile); d.Title != "Beitragsanpassung Hausrat" {
+		t.Errorf("file-name title should be replaced, got %q", d.Title)
+	}
+	if d, _ := e.st.GetDocument(e.ctx, own); d.Title != "Typed by me" || d.AIPending {
+		t.Errorf("own title must stay, got %q", d.Title)
+	}
+	// Only once.
+	e.st.UpdateDocuments(e.ctx, []int64{byFile}, store.DocUpdate{Title: ptr("2021-06-01-E79221E3X114452 01212024")})
+	e.in.markFileTitles(e.ctx)
+	if d, _ := e.st.GetDocument(e.ctx, byFile); d.AIPending {
+		t.Error("should run only once")
+	}
+}
+
+func ptr[T any](v T) *T { return &v }
