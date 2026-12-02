@@ -1,6 +1,9 @@
 package classify
 
-import "testing"
+import (
+	"testing"
+	"time"
+)
 
 func TestFindDate(t *testing.T) {
 	cases := []struct {
@@ -77,5 +80,34 @@ func TestCheckDate(t *testing.T) {
 		if (why != "") != c.replaced || got != c.want {
 			t.Errorf("CheckDate(%q, %s) = %q (%q), want %q replaced=%v", c.text, c.date, got, why, c.want, c.replaced)
 		}
+	}
+}
+
+func TestDateInName(t *testing.T) {
+	for name, want := range map[string]string{
+		"2026-02-03-E79221E3X114452_01012019_000337_000280.pdf": "2026-02-03",
+		"scan_20240312_0815.pdf":                                "2024-03-12",
+		"2024_03_12 Rechnung.pdf":                               "2024-03-12",
+		"E79221E3X114452_01012019_000106_000285.pdf":            "", // a scanner's MMDDYYYY: too ambiguous
+		"Rechnung 4711.pdf":                                     "",
+		"2024-0312.pdf":                                         "",
+		"2024-13-01.pdf":                                        "",
+		"2999-01-01.pdf":                                        "",
+	} {
+		if got := DateInName(name); got != want {
+			t.Errorf("DateInName(%q) = %q, want %q", name, got, want)
+		}
+	}
+}
+
+func TestDeviceClockOK(t *testing.T) {
+	ok := func(y, mo, d, h int) bool {
+		return DeviceClockOK(time.Date(y, time.Month(mo), d, h, 3, 0, 0, time.Local))
+	}
+	if !ok(2024, 1, 21, 7) || !ok(2024, 1, 1, 14) {
+		t.Error("normal dates should be believed")
+	}
+	if ok(2019, 1, 1, 0) || ok(2000, 1, 1, 0) || ok(1970, 3, 5, 12) || ok(2999, 1, 2, 3) {
+		t.Error("reset clocks and impossible dates should not")
 	}
 }

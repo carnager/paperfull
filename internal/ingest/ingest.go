@@ -450,7 +450,7 @@ func (in *Ingester) consume(ctx context.Context, t *Task) (int64, error) {
 		created = classify.FindDate(res.Text, cfg.DayFirst)
 	}
 	if created == "" {
-		created = time.Now().Format("2006-01-02")
+		created = in.fileDate(ctx, t.path, t.File)
 	}
 	// The AI read the letter; its title beats the file name, which is
 	// usually what a scanner made up. A title given on upload wins.
@@ -756,6 +756,22 @@ func (in *Ingester) sameAs(ctx context.Context, model *llm.Client, k store.Kind,
 }
 
 var junkName = regexp.MustCompile(`(?i)^(scan|scanned|img|image|dsc|pxl|doc|document|dokument|file|untitled|page|seite|brn[0-9a-f]+)?[\s_\-.]*[\d\s_\-.]*$`)
+
+// fileDate is the date for a document whose text has none: one in the file
+// name, else when the scanner made the PDF (unless its clock was reset),
+// else when the file was last changed, else today.
+func (in *Ingester) fileDate(ctx context.Context, path, name string) string {
+	if d := classify.DateInName(name); d != "" {
+		return d
+	}
+	if t, ok := ocr.PDFCreated(ctx, path); ok && classify.DeviceClockOK(t) {
+		return t.Format("2006-01-02")
+	}
+	if fi, err := os.Stat(path); err == nil && classify.DeviceClockOK(fi.ModTime()) {
+		return fi.ModTime().Format("2006-01-02")
+	}
+	return time.Now().Format("2006-01-02")
+}
 
 // fileTitle is the title a file name gives: "Fahrrad_Reparatur.pdf" is
 // "Fahrrad Reparatur".

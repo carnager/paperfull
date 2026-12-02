@@ -253,6 +253,38 @@ func findDates(text string, dayFirst bool) []found {
 	return hits
 }
 
+var reNameDate = regexp.MustCompile(`(?:^|[^\d])((?:19|20)\d\d)([-_.]?)(\d\d)([-_.]?)(\d\d)(?:[^\d]|$)`)
+
+// DateInName returns a date in a file name as YYYY-MM-DD: "2024-03-12
+// Rechnung.pdf", "scan_20240312_0815.pdf". Year first only: "01012019" in
+// a scanner's name is too ambiguous.
+func DateInName(name string) string {
+	now := time.Now()
+	for _, m := range reNameDate.FindAllStringSubmatch(name, -1) {
+		if m[2] != m[4] {
+			continue // "2024-0312" is no date
+		}
+		y, _ := strconv.Atoi(m[1])
+		mo, _ := strconv.Atoi(m[3])
+		d, _ := strconv.Atoi(m[5])
+		dt := time.Date(y, time.Month(mo), d, 0, 0, 0, 0, time.Local)
+		if y >= 1990 && dt.Month() == time.Month(mo) && dt.Day() == d && !dt.After(now.AddDate(0, 0, 1)) {
+			return dt.Format("2006-01-02")
+		}
+	}
+	return ""
+}
+
+// DeviceClockOK reports whether a date a scanner or camera wrote into a
+// file can be believed. Devices whose clock was reset write their default:
+// 1 January (2000, 2019, …) just after midnight, or 1970.
+func DeviceClockOK(t time.Time) bool {
+	if t.Year() < 1990 || t.After(time.Now().AddDate(0, 0, 1)) {
+		return false
+	}
+	return !(t.Month() == time.January && t.Day() == 1 && t.Hour() == 0)
+}
+
 func atoi(s string, m []int, i int) int {
 	n, _ := strconv.Atoi(s[m[i]:m[i+1]])
 	return n

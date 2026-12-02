@@ -320,3 +320,24 @@ func TestAIMapsSynonymsToExisting(t *testing.T) {
 		t.Errorf("new type/sender should be suggested: %+v", d)
 	}
 }
+
+func TestDateFromFileWhenTextHasNone(t *testing.T) {
+	e := newEnv(t, nil)
+	if d := e.add("2026-02-03-E79221E3X114452_01012019_000337.txt", "Vorsorgevollmacht ohne Datum"); d.Created != "2026-02-03" {
+		t.Errorf("date from the file name: got %s", d.Created)
+	}
+	// No date in name or text: when the file was last changed.
+	p := filepath.Join(e.dir, "vollmacht.txt")
+	os.WriteFile(p, []byte("Vorsorgevollmacht ohne Datum, zweite"), 0o644)
+	when := time.Date(2024, 1, 21, 9, 30, 0, 0, time.Local)
+	os.Chtimes(p, when, when)
+	task := e.in.Submit(p, "vollmacht.txt", Options{}, nil)
+	task, _ = e.in.Wait(e.ctx, task.ID)
+	if d, _ := e.st.GetDocument(e.ctx, task.DocumentID); d == nil || d.Created != "2024-01-21" {
+		t.Errorf("date from the file's time: got %+v", d)
+	}
+	// A date in the text still wins over the file name.
+	if d := e.add("2020-01-01 Brief.txt", "Musterstadt, den 12.03.2024"); d.Created != "2024-03-12" {
+		t.Errorf("text date should win: %s", d.Created)
+	}
+}

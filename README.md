@@ -180,7 +180,10 @@ The document's date is the one labelled as such ("Datum:", "Erstellt",
 "Musterstadt, den …"), otherwise the first date in it, otherwise the month
 it names ("für August 2023"). Dates of birth, due dates, periods, "Kunde
 seit" and dates much older than the rest (an entry date on a payslip) are
-skipped. The AI's date is checked the same way.
+skipped. The AI's date is checked the same way. A document without any
+date in it gets the one in its file name (`2024-03-12 Rechnung.pdf`,
+`scan_20240312.pdf`), else the day the scanner made the PDF (unless the
+scanner's clock was reset), else the file's date.
 
 ## How sorting works
 

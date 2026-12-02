@@ -222,6 +222,23 @@ func pdfPages(ctx context.Context, src string) (int, error) {
 	return strconv.Atoi(string(m[1]))
 }
 
+var createdRe = regexp.MustCompile(`(?m)^CreationDate:\s+(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})`)
+
+// PDFCreated returns when a PDF says it was made (by the scanner, usually),
+// as written in the file, without time zone conversion.
+func PDFCreated(ctx context.Context, path string) (time.Time, bool) {
+	out, err := run(ctx, "pdfinfo", "-isodates", path)
+	if err != nil {
+		return time.Time{}, false
+	}
+	m := createdRe.FindSubmatch(out)
+	if m == nil {
+		return time.Time{}, false
+	}
+	n := func(i int) int { v, _ := strconv.Atoi(string(m[i])); return v }
+	return time.Date(n(1), time.Month(n(2)), n(3), n(4), n(5), 0, 0, time.Local), true
+}
+
 // letterCount counts letters, to tell real text from stray marks.
 func letterCount(s string) int {
 	n := 0
