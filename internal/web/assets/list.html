@@ -2,16 +2,18 @@
 <main class="page">
   <div class="pagehead">
     <div>
-      <h1>{{if .Inbox}}Inbox{{else}}All documents{{end}}</h1>
+      <h1>{{if .Inbox}}Inbox{{else if .Trash}}Trash{{else}}All documents{{end}}</h1>
       <p class="sub">
-        {{if .Inbox}}{{if .Res.Total}}New documents, already sorted for you. Check them and press <b>Done</b>.{{else}}Nothing new to check.{{end}}
+        {{if .Trash}}Deleted documents{{if .TrashDays}} stay here for {{plural .TrashDays "day" "days"}}, then they're deleted for good{{else}} stay here until you empty the trash{{end}}.
+        {{else if .Inbox}}{{if .Res.Total}}New documents, already sorted for you. Check them and press <b>Done</b>.{{else}}Nothing new to check.{{end}}
         {{else}}{{if .Total}}Everything in your archive. Search finds text inside the documents too.{{else}}Your archive lives here.{{end}}{{end}}
       </p>
     </div>
+    {{if and .Trash .Res.Total}}<form method="post" action="/trash/empty"><button class="btn danger" data-confirm-title="Empty the trash?" data-confirm="Everything in the trash and its files will be deleted for good. This can't be undone." data-confirm-ok="Delete for good"><svg class="i"><use href="#i-trash"/></svg>Empty trash</button></form>{{end}}
     {{if and .Inbox .FirstInbox}}<a class="btn primary" href="/documents/{{.FirstInbox}}">Start reviewing<svg class="i flip"><use href="#i-left"/></svg></a>{{end}}
   </div>
 
-  {{if or .Total .Q}}
+  {{if or .Total .Q .Trash}}
   <form class="searchbar" id="searchform" action="{{.Path}}" method="get" role="search">
     <svg class="i"><use href="#i-search"/></svg>
     <input type="search" name="text" id="search" value="{{.Text}}" placeholder="Search for words, names, amounts…" autocomplete="off" spellcheck="false" aria-label="Search">
@@ -27,7 +29,7 @@
 {{template "bottom"}}{{end}}
 
 {{define "listview"}}
-{{if or .Total .Q}}
+{{if or .Total .Q .Trash}}
   <div class="toolbar">
     <div class="filters">
       <button class="fbtn" type="button" popovertarget="pop-from"><svg class="i"><use href="#i-user"/></svg>Sender<svg class="i chev"><use href="#i-chev"/></svg></button>
@@ -102,11 +104,16 @@
     <div class="bulkbar" id="bulkbar" hidden>
       <span class="bulk-count" id="selcount">0 selected</span>
       <span class="bulk-sep"></span>
+      {{if .Trash}}
+      <button class="bbtn strong" name="op" value="restore"><svg class="i"><use href="#i-restore"/></svg>Restore</button>
+      <button class="bbtn" name="op" value="delete_forever" data-confirm-title="Delete for good?" data-confirm="The selected documents and their files will be deleted for good. This can't be undone." data-confirm-ok="Delete for good"><svg class="i"><use href="#i-trash"/></svg>Delete for good</button>
+      {{else}}
       <button class="bbtn" type="button" popovertarget="pop-btag"><svg class="i"><use href="#i-tag"/></svg>Tag</button>
       <button class="bbtn" type="button" popovertarget="pop-bsender"><svg class="i"><use href="#i-user"/></svg>Sender</button>
       <button class="bbtn" type="button" popovertarget="pop-btype"><svg class="i"><use href="#i-folder"/></svg>Type</button>
       {{if .Inbox}}<button class="bbtn strong" name="op" value="reviewed"><svg class="i"><use href="#i-check"/></svg>Done</button>{{end}}
       <button class="bbtn" type="button" popovertarget="pop-bmore" aria-label="More"><svg class="i"><use href="#i-more"/></svg></button>
+      {{end}}
       <button class="bbtn" type="button" data-clear-selection aria-label="Clear selection"><svg class="i"><use href="#i-x"/></svg></button>
     </div>
     <div id="pop-btag" popover class="menu form-menu">
@@ -127,7 +134,7 @@
         <button class="menu-btn" name="op" value="inbox"><svg class="i"><use href="#i-inbox"/></svg>Move to inbox</button>
         <button class="menu-btn" name="op" value="reprocess"><svg class="i"><use href="#i-refresh"/></svg>Read text again</button>
         <hr>
-        <button class="menu-btn danger" name="op" value="delete" data-confirm="The selected documents and their files will be removed from your archive." data-confirm-title="Delete documents?"><svg class="i"><use href="#i-trash"/></svg>Delete</button>
+        <button class="menu-btn danger" name="op" value="delete" data-confirm="The selected documents go to the trash. You can restore them from there." data-confirm-title="Move to the trash?" data-confirm-ok="Move to trash"><svg class="i"><use href="#i-trash"/></svg>Delete</button>
       </div>
     </div>
   </form>
@@ -152,7 +159,7 @@
       <div class="doc-thumb"><img src="/api/documents/{{.ID}}/thumb?v={{.Modified.Unix}}" loading="lazy" alt="">{{if .Inbox}}<span class="newbadge">New</span>{{end}}</div>
       <div class="doc-body">
         <h3 class="doc-title">{{.Title}}</h3>
-        <div class="doc-meta">{{with .Correspondent}}<span>{{.Name}}</span>{{else}}{{with .SuggestedSender}}<span class="suggested-meta" title="Suggested, not confirmed yet">{{.}}?</span>{{end}}{{end}}<span>{{niceDate .Created}}</span>{{with .DocumentType}}<span>{{.Name}}</span>{{end}}</div>
+        <div class="doc-meta">{{with .Correspondent}}<span>{{.Name}}</span>{{else}}{{with .SuggestedSender}}<span class="suggested-meta" title="Suggested, not confirmed yet">{{.}}?</span>{{end}}{{end}}<span>{{niceDate .Created}}</span>{{with .DocumentType}}<span>{{.Name}}</span>{{end}}{{with .Deleted}}<span>deleted {{agoStr .}}</span>{{end}}</div>
         {{with .Snippet}}<p class="doc-snippet">{{safe .}}</p>{{end}}
         {{if .Tags}}<div class="doc-tags">{{range .Tags}}<span class="tag" style="{{tagStyle .Color}}">{{.Name}}</span>{{end}}</div>{{end}}
       </div>
@@ -174,6 +181,12 @@
   <h2>No matches</h2>
   <p>Try fewer words or remove a filter.</p>
   <a class="btn" href="{{listURL .Path "" "" 1}}">Clear search</a>
+</div>
+{{else if .Trash}}
+<div class="empty">
+  <div class="empty-icon ok"><svg class="i"><use href="#i-trash"/></svg></div>
+  <h2>The trash is empty</h2>
+  <p>Documents you delete wait here, in case you change your mind.</p>
 </div>
 {{else if .Inbox}}
 <div class="empty">

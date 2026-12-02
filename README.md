@@ -30,82 +30,92 @@ New documents land in an inbox. You open one, fix whatever it got wrong,
 press Done and get the next one. Every document you sort makes the guesses
 for the next ones better.
 
-## Requirements
+## Getting started
 
-- Go 1.23 or newer to build it
-- tesseract, with the language data you need (and `osd` for rotated pages)
-- poppler (`pdftotext`, `pdftoppm`, `pdfinfo`, `pdfunite`)
+1. **Install it.** On Arch Linux there's a package in the
+   [mooned repository](https://repo.mooned.de); it pulls in everything
+   paperfull needs:
 
-Optional:
+   ```sh
+   sudo pacman -S paperfull-git
+   systemctl --user enable --now paperfull
+   ```
 
-- LibreOffice, for real PDF previews of Word/Excel/PowerPoint files
-- Ollama, for AI suggestions
+   Elsewhere, see [Building it yourself](#building-it-yourself).
+
+2. **Open http://localhost:8484.** paperfull asks a few questions: which
+   languages your documents are in, how dates are written, which folder to
+   watch for scans, whether your phone may connect too, and whether to use
+   AI suggestions. It guesses the answers from your system, so usually you
+   just press **Start using paperfull**.
+
+3. **Add documents.** Drag them onto the page, or save scans into the
+   watched folder (`~/Scans/inbox` unless you picked another one). They show
+   up in the inbox a few seconds later. `samples/` has a scanned invoice, a
+   Word letter and a password-protected bank statement (the password is
+   `geheim`) to try it with.
+
+If something is missing (a program, the text recognition data for a
+language), paperfull says so at the top of every page, with the command
+that installs it. Everything from the setup can be changed later under
+**Settings**, without restarting.
+
+On a server without a desktop, use the system service instead:
+`sudo systemctl enable --now paperfull` keeps everything in
+`/var/lib/paperfull` (watched folder: `/var/lib/paperfull/inbox`). Open
+`http://localhost:8484` on that machine, or through an SSH tunnel
+(`ssh -L 8484:localhost:8484 server`), to set it up.
+
+### Other devices
+
+Under Settings → *Who can open paperfull?* choose **Also other devices in
+my network** and pick a password. paperfull then shows the addresses to
+open on your phone. Until you do that, it only answers on the computer it
+runs on, and other websites open in your browser can't reach it either.
+
+### Building it yourself
+
+You need Go 1.26 or newer, tesseract and poppler:
 
 ```sh
-# Arch
-pacman -S tesseract tesseract-data-deu tesseract-data-eng tesseract-data-osd poppler
-
 # Debian / Ubuntu
-apt install tesseract-ocr tesseract-ocr-deu tesseract-ocr-osd poppler-utils
-
+sudo apt install tesseract-ocr tesseract-ocr-eng tesseract-ocr-osd poppler-utils
+# Fedora
+sudo dnf install tesseract poppler-utils
 # macOS
 brew install tesseract tesseract-lang poppler
-```
 
-## On Arch Linux
-
-There's a package in the [mooned repository](https://repo.mooned.de):
-
-```sh
-sudo pacman -S paperfull-git
-systemctl --user enable --now paperfull
-```
-
-That runs it as your user, with data in `~/.local/share/paperfull` and
-`~/Scans/inbox` as the watched folder. Settings go in
-`~/.config/paperfull.env`; `/etc/paperfull.env` lists them. There's also a
-system service (`sudo systemctl enable --now paperfull`) with everything in
-`/var/lib/paperfull`.
-
-## Running it
-
-```sh
 go build -o paperfull ./cmd/paperfull
-./paperfull -data ~/.local/share/paperfull -consume ~/Scans/inbox
+./paperfull -data ~/.local/share/paperfull
 ```
 
-Then open http://127.0.0.1:8484. Drop a file onto the page or into
-`~/Scans/inbox` and it shows up in the inbox a few seconds later.
-`samples/` has a scanned invoice, a Word letter and a password-protected
-bank statement (the password is `geheim`) to try it with.
+Add the tesseract data for your language (`tesseract-ocr-deu` for German,
+and so on); the setup page tells you the exact package if it's missing.
+LibreOffice (exact previews of office files) and
+[Ollama](https://ollama.com) (AI suggestions) are optional.
+`packaging/arch/` has systemd units for running it in the background.
 
-By default it only listens on localhost and has no login. If you want to
-reach it from other machines, set a password:
+## Options for experts
 
-```sh
-./paperfull -listen 0.0.0.0:8484 -token 'something long'
-```
-
-`packaging/arch/` has systemd units for running it in the background, as
-your user or as a system service.
-
-## Options
-
-Every option can also be set as an environment variable. `paperfull -h`
-lists all of them; these are the ones you're likely to touch:
+You don't need any of these: everything people usually change is in
+Settings. Options given on the command line or as environment variables
+win over Settings, and Settings shows them as fixed. `paperfull -h` lists
+all of them.
 
 | Option | Variable | Default |
 |---|---|---|
 | `-data` | `PAPERFULL_DATA` | `./data` |
-| `-consume` | `PAPERFULL_CONSUME` | off |
-| `-listen` | `PAPERFULL_LISTEN` | `127.0.0.1:8484` |
-| `-token` | `PAPERFULL_TOKEN` | no login |
-| `-lang` | `PAPERFULL_OCR_LANG` | `deu+eng` |
-| `-date-order` | `PAPERFULL_DATE_ORDER` | `DMY` (so 03/04 is 3 April) |
+| `-port` | `PAPERFULL_PORT` | `8484` |
+| `-listen` | `PAPERFULL_LISTEN` | from Settings (`127.0.0.1` or all addresses) |
+| `-token` | `PAPERFULL_TOKEN` | the password from Settings |
+| `-consume` | `PAPERFULL_CONSUME` | from Settings |
+| `-lang` | `PAPERFULL_OCR_LANG` | from Settings |
+| `-date-order` | `PAPERFULL_DATE_ORDER` | from Settings |
+| `-ai`, `-ai-model` | `PAPERFULL_AI_URL`, `PAPERFULL_AI_MODEL` | from Settings |
+| `-trash-days` | `PAPERFULL_TRASH_DAYS` | from Settings (30) |
 | `-filename-format` | `PAPERFULL_FILENAME_FORMAT` | `{correspondent}/{year}/{created} {title}` |
-| `-ai` | `PAPERFULL_AI_URL` | off |
-| `-ai-model` | `PAPERFULL_AI_MODEL` | `qwen2.5:7b` |
 | `-libreoffice` | `PAPERFULL_LIBREOFFICE` | `auto` |
+| `-tool-timeout` | `PAPERFULL_TOOL_TIMEOUT` | `10m` per run of tesseract, pdftoppm, … |
 
 The filename format understands `{correspondent}`, `{type}`, `{title}`,
 `{created}`, `{year}`, `{month}`, `{day}`, `{id}`, `{tags}` and
@@ -115,7 +125,7 @@ The filename format understands `{correspondent}`, `{type}`, `{title}`,
 
 | Files | What happens |
 |---|---|
-| PDF | Uses the text if there is any, otherwise OCR and a searchable copy |
+| PDF | Uses the text if there is any, otherwise OCR and a searchable copy. In PDFs where only some pages are scans, just those pages are read |
 | JPEG, PNG, TIFF (also multi-page), WebP, GIF, BMP | OCR, stored with a searchable PDF |
 | .docx, .xlsx, .pptx, .odt, .ods, .odp | Text is read straight from the file. With LibreOffice installed you also get a PDF that looks like the original; without it, a simpler preview with headings, tables and images |
 | .txt | Stored as it is |
@@ -135,6 +145,11 @@ archive) go to `.failed/` with a short note explaining why.
 Sub-folder names become tags. Scanning into `inbox/Steuer/` tags the
 document "Steuer". Turn that off with `-consume-subdir-tags=false`.
 
+The system service may only use folders inside `/var/lib/paperfull`. To
+watch another folder, run `sudo systemctl edit paperfull` and add
+`ReadWritePaths=/path/to/folder` under `[Service]`; Settings tells you
+this if it happens.
+
 ## Password-protected PDFs
 
 Bank statements and payslips often need a password to open. paperfull
@@ -144,7 +159,20 @@ document is stored without the password, so you're never asked again.
 PDFs that only block printing or editing are added without asking.
 
 Locked files wait in `data/locked/` and survive restarts until you unlock
-or discard them.
+or discard them. If the document can't be added after unlocking, the locked
+file stays there and you can try again.
+
+## Uploads that fail
+
+Uploaded files that can't be added (unsupported, broken, or OCR failed)
+are kept in `data/failed/` with a `.err` note, like the watched folder's
+`.failed/`. Activity shows where.
+
+## Trash
+
+Deleting a document moves it to the trash, with its files in
+`data/trash/`. From there you can restore it or delete it for good. After
+30 days (`-trash-days`) it's deleted automatically.
 
 ## How sorting works
 
@@ -162,13 +190,12 @@ documents agree.
 
 ## AI suggestions
 
-If you run [Ollama](https://ollama.com), paperfull can ask a model to read
-each new document:
-
-```sh
-ollama pull qwen2.5:7b
-./paperfull -ai http://127.0.0.1:11434
-```
+If [Ollama](https://ollama.com) runs on your computer, the setup page finds
+it and offers a model that suits your graphics card (`qwen3.6:35b-a3b`
+with 12 GB or more, `qwen3:8b` with 6 GB, `qwen3:4b` otherwise). If the
+model isn't there yet, paperfull downloads it when you save. Ollama on
+another computer works too: enter its address under *Ollama on another
+computer*.
 
 It suggests sender, type, title and date. A sender you already have is
 filled in directly, even if the letter spells it differently ("Stadtwerke
@@ -177,7 +204,8 @@ is only pre-filled and gets created when you press Done, so your list
 doesn't fill up with junk. Scanner file names like `scan_0042.pdf` get a
 proper title.
 
-With a 7B model on a mid-range GPU this takes about a second per document.
+With qwen3.6:35b-a3b on a 12 GB GPU this takes a second or two per document
+once the model is loaded (loading takes about 10 seconds).
 If Ollama isn't running, documents are processed as usual without
 suggestions. Older documents have a "Fill in with AI" button.
 
@@ -201,7 +229,7 @@ any of this; the filter buttons above the results do it for you.
 
 ## API
 
-Send `Authorization: Bearer <token>` if you've set a token.
+Send `Authorization: Bearer <password>` if you've set a password.
 
 ```sh
 # upload, optionally with metadata (ids or names; new names are created)
@@ -222,8 +250,11 @@ curl -H "Authorization: Bearer $TOKEN" \
 |---|---|
 | `GET /api/documents?q=&sort=&limit=&offset=` | search |
 | `POST /api/documents` | upload, returns a task |
-| `GET`, `PATCH`, `DELETE /api/documents/{id}` | read, change, delete |
-| `POST /api/documents/bulk` | change or delete several at once |
+| `GET`, `PATCH`, `DELETE /api/documents/{id}` | read, change, move to the trash (`?permanent=true`: delete for good) |
+| `POST /api/documents/{id}/restore` | bring back from the trash |
+| `GET /api/documents?trash=true` | search the trash |
+| `POST /api/trash/empty` | empty the trash |
+| `POST /api/documents/bulk` | change several at once, or `"delete": true` (with `"permanent": true` for good) or `"restore": true` |
 | `GET /api/documents/{id}/original`, `/archive`, `/thumb` | files |
 | `POST /api/documents/{id}/reprocess` | read the document again |
 | `POST /api/documents/{id}/ai` | ask the AI, without saving |
@@ -246,11 +277,24 @@ data/
   originals/        your files, as uploaded
   archive/          searchable PDFs paperfull made
   locked/           password-protected PDFs waiting for their password
+  queue/            uploads that haven't been stored yet
+  failed/           uploads that couldn't be added, with a note why
+  trash/            files of deleted documents
   thumbs/
 ```
 
-To back up, copy the whole folder. If you ever only restore the database,
-run `paperfull reindex` to rebuild the search index.
+To back up, stop paperfull and copy the whole folder. While it runs, copy
+everything except the database and take that with
+`sqlite3 data/paperfull.db ".backup paperfull.db"`. If you ever only restore
+the database, run `paperfull reindex` to rebuild the search index.
+
+If paperfull stops halfway through something (a crash, a power cut, a
+reboot), nothing is lost: files in the watched folder and uploads stay
+until they're stored, and are picked up again on the next start. On every
+start paperfull also compares the database with the files and repairs what
+it can, for example a file that was renamed but not yet recorded. What it
+can't repair is logged. `paperfull check` shows the same report without
+changing anything.
 
 ## Things it doesn't do (yet)
 

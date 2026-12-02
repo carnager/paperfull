@@ -57,11 +57,11 @@ type Entity struct {
 func countExpr(k Kind) string {
 	switch k {
 	case KindTag:
-		return `(SELECT COUNT(*) FROM document_tags WHERE tag_id = e.id)`
+		return `(SELECT COUNT(*) FROM document_tags dt JOIN documents d ON d.id = dt.document_id WHERE dt.tag_id = e.id AND d.deleted = '')`
 	case KindCorrespondent:
-		return `(SELECT COUNT(*) FROM documents WHERE correspondent_id = e.id)`
+		return `(SELECT COUNT(*) FROM documents WHERE correspondent_id = e.id AND deleted = '')`
 	default:
-		return `(SELECT COUNT(*) FROM documents WHERE document_type_id = e.id)`
+		return `(SELECT COUNT(*) FROM documents WHERE document_type_id = e.id AND deleted = '')`
 	}
 }
 

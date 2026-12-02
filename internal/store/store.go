@@ -56,12 +56,17 @@ CREATE TABLE IF NOT EXISTS documents (
   inbox INTEGER NOT NULL DEFAULT 1,
   notes TEXT NOT NULL DEFAULT '',
   suggested_sender TEXT NOT NULL DEFAULT '',
-  suggested_type TEXT NOT NULL DEFAULT ''
+  suggested_type TEXT NOT NULL DEFAULT '',
+  deleted TEXT NOT NULL DEFAULT '' -- when it was moved to the trash, '' = not
 );
 CREATE INDEX IF NOT EXISTS documents_created ON documents(created);
 CREATE INDEX IF NOT EXISTS documents_corr ON documents(correspondent_id);
 CREATE INDEX IF NOT EXISTS documents_type ON documents(document_type_id);
 CREATE INDEX IF NOT EXISTS documents_inbox ON documents(inbox);
+CREATE TABLE IF NOT EXISTS settings (
+  key TEXT PRIMARY KEY,
+  value TEXT NOT NULL
+);
 CREATE TABLE IF NOT EXISTS document_tags (
   document_id INTEGER NOT NULL REFERENCES documents(id) ON DELETE CASCADE,
   tag_id INTEGER NOT NULL REFERENCES tags(id) ON DELETE CASCADE,
@@ -103,6 +108,7 @@ func (s *Store) Close() error { return s.db.Close() }
 type Stats struct {
 	Documents      int `json:"documents"`
 	Inbox          int `json:"inbox"`
+	Trash          int `json:"trash"`
 	Tags           int `json:"tags"`
 	Correspondents int `json:"correspondents"`
 	DocumentTypes  int `json:"document_types"`
@@ -111,12 +117,13 @@ type Stats struct {
 func (s *Store) Stats(ctx context.Context) (Stats, error) {
 	var st Stats
 	err := s.db.QueryRowContext(ctx, `SELECT
-	  (SELECT COUNT(*) FROM documents),
-	  (SELECT COUNT(*) FROM documents WHERE inbox=1),
+	  (SELECT COUNT(*) FROM documents WHERE deleted=''),
+	  (SELECT COUNT(*) FROM documents WHERE inbox=1 AND deleted=''),
+	  (SELECT COUNT(*) FROM documents WHERE deleted!=''),
 	  (SELECT COUNT(*) FROM tags),
 	  (SELECT COUNT(*) FROM correspondents),
 	  (SELECT COUNT(*) FROM document_types)`).
-		Scan(&st.Documents, &st.Inbox, &st.Tags, &st.Correspondents, &st.DocumentTypes)
+		Scan(&st.Documents, &st.Inbox, &st.Trash, &st.Tags, &st.Correspondents, &st.DocumentTypes)
 	return st, err
 }
 
@@ -190,12 +197,29 @@ func migrate(db *sql.DB) error {
 		have[n] = true
 	}
 	rows.Close()
-	for _, col := range []string{"suggested_sender", "suggested_type"} {
+	for _, col := range []string{"suggested_sender", "suggested_type", "deleted"} {
 		if !have[col] {
 			if _, err := db.Exec(`ALTER TABLE documents ADD COLUMN ` + col + ` TEXT NOT NULL DEFAULT ''`); err != nil {
 				return err
 			}
 		}
 	}
-	return nil
+	_, err = db.Exec(`CREATE INDEX IF NOT EXISTS documents_deleted ON documents(deleted)`)
+	return err
+}
+
+// Setting reads a stored setting; ok is false if it was never saved.
+func (s *Store) Setting(ctx context.Context, key string) (value string, ok bool, err error) {
+	err = s.db.QueryRowContext(ctx, `SELECT value FROM settings WHERE key = ?`, key).Scan(&value)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", false, nil
+	}
+	return value, err == nil, err
+}
+
+// SetSetting stores a setting.
+func (s *Store) SetSetting(ctx context.Context, key, value string) error {
+	_, err := s.db.ExecContext(ctx, `INSERT INTO settings(key, value) VALUES (?, ?)
+	  ON CONFLICT(key) DO UPDATE SET value = excluded.value`, key, value)
+	return err
 }

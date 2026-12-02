@@ -3,7 +3,6 @@ package web
 import (
 	"bytes"
 	"context"
-	"crypto/subtle"
 	"errors"
 	"fmt"
 	"html/template"
@@ -28,9 +27,13 @@ var swatches = []string{"#e5484d", "#f76b15", "#ffc53d", "#46a758", "#12a594", "
 var funcs = template.FuncMap{
 	"niceDate": niceDate,
 	"ago":      ago,
-	"inc":      func(i int) int { return i + 1 },
-	"dec":      func(i int) int { return i - 1 },
-	"safe":     func(s string) template.HTML { return template.HTML(s) },
+	"agoStr": func(s string) string {
+		t, _ := time.Parse(time.RFC3339, s)
+		return ago(t)
+	},
+	"inc":  func(i int) int { return i + 1 },
+	"dec":  func(i int) int { return i - 1 },
+	"safe": func(s string) template.HTML { return template.HTML(s) },
 	"withF": func(q, key, value string) string {
 		return store.WithFilter(q, key, value, false)
 	},
@@ -89,6 +92,8 @@ var funcs = template.FuncMap{
 			return "Unlocked"
 		case "discarded":
 			return "Discarded"
+		case "interrupted":
+			return "Interrupted, will be tried again on the next start"
 		}
 		return s
 	},
@@ -193,11 +198,13 @@ type Base struct {
 	InboxCount int
 	Total      int
 	Locked     int // PDFs waiting for a password
+	TrashCount int
+	Problems   []Problem
 }
 
 func (s *Server) base(ctx context.Context, title, active string) Base {
 	st, _ := s.Store.Stats(ctx)
-	return Base{Title: title, Active: active, Auth: s.Token != "", InboxCount: st.Inbox, Total: st.Documents, Locked: s.Ingester.LockedCount()}
+	return Base{Title: title, Active: active, Auth: s.Settings.PasswordRequired(), InboxCount: st.Inbox, Total: st.Documents, Locked: s.Ingester.LockedCount(), TrashCount: st.Trash, Problems: s.problems()}
 }
 
 func (s *Server) render(w http.ResponseWriter, name string, data any) {
@@ -308,10 +315,12 @@ func chipsFor(toks []store.QueryToken) (text string, chips []chip, raws []string
 
 const pageSize = 48
 
-func (s *Server) uiList(w http.ResponseWriter, r *http.Request)  { s.list(w, r, false) }
-func (s *Server) uiInbox(w http.ResponseWriter, r *http.Request) { s.list(w, r, true) }
+func (s *Server) uiList(w http.ResponseWriter, r *http.Request)  { s.list(w, r, "all") }
+func (s *Server) uiInbox(w http.ResponseWriter, r *http.Request) { s.list(w, r, "inbox") }
+func (s *Server) uiTrash(w http.ResponseWriter, r *http.Request) { s.list(w, r, "trash") }
 
-func (s *Server) list(w http.ResponseWriter, r *http.Request, inbox bool) {
+func (s *Server) list(w http.ResponseWriter, r *http.Request, mode string) {
+	inbox, trash := mode == "inbox", mode == "trash"
 	ctx := r.Context()
 	v := r.URL.Query()
 	q := v.Get("q")
@@ -332,9 +341,15 @@ func (s *Server) list(w http.ResponseWriter, r *http.Request, inbox bool) {
 
 	path, title, active := "/", "All documents", "all"
 	effective := q
-	if inbox {
+	switch {
+	case inbox:
 		path, title, active = "/inbox", "Inbox", "inbox"
 		effective = "inbox:yes " + q
+	case trash:
+		path, title, active = "/trash", "Trash", "trash"
+		if sort == "" {
+			sort = "-deleted"
+		}
 	}
 	text, chips, raws := chipsFor(store.ParseQuery(q))
 	data := struct {
@@ -343,13 +358,14 @@ func (s *Server) list(w http.ResponseWriter, r *http.Request, inbox bool) {
 		Path, Q, Text, Sort, Err, Msg, ConsumeDir string
 		Chips                                     []chip
 		Raws                                      []string
-		Inbox                                     bool
+		Inbox, Trash                              bool
+		TrashDays                                 int
 		Res                                       *store.SearchResult
 		Page, Pages                               int
 		Years                                     []store.YearCount
 		FirstInbox                                int64
 	}{Base: s.base(ctx, title, active), Path: path, Q: q, Text: text, Sort: sort, Chips: chips, Raws: raws,
-		Inbox: inbox, Page: page, Msg: v.Get("msg"), ConsumeDir: s.ConsumeDir}
+		Inbox: inbox, Trash: trash, TrashDays: s.Settings.Get().TrashDays, Page: page, Msg: v.Get("msg"), ConsumeDir: s.Settings.Get().ConsumeDir}
 
 	var err error
 	if data.Entities, err = s.loadEntities(ctx); err != nil {
@@ -357,7 +373,7 @@ func (s *Server) list(w http.ResponseWriter, r *http.Request, inbox bool) {
 		return
 	}
 	data.Years, _ = s.Store.Years(ctx)
-	res, err := s.Store.Search(ctx, store.SearchOptions{Query: effective, Sort: sort, Limit: pageSize, Offset: (page - 1) * pageSize})
+	res, err := s.Store.Search(ctx, store.SearchOptions{Query: effective, Sort: sort, Limit: pageSize, Offset: (page - 1) * pageSize, Trash: trash})
 	if err != nil {
 		data.Err = strings.TrimPrefix(err.Error(), "could not understand search query: ")
 		res = &store.SearchResult{Documents: []*store.Document{}}
@@ -437,15 +453,22 @@ func (s *Server) uiBulk(w http.ResponseWriter, r *http.Request) {
 	var msg string
 	var err error
 	switch r.FormValue("op") {
-	case "delete":
+	case "delete", "restore", "delete_forever":
+		op, done := s.Ingester.Trash, "Moved %d %s to the trash"
+		switch r.FormValue("op") {
+		case "restore":
+			op, done = s.Ingester.Restore, "Restored %d %s"
+		case "delete_forever":
+			op, done = s.Ingester.DeleteForever, "Deleted %d %s for good"
+		}
 		for _, id := range ids {
-			if err := s.Ingester.Delete(ctx, id); err != nil {
+			if err := op(ctx, id); err != nil {
 				s.uiError(w, r, err)
 				return
 			}
 		}
 		s.touched()
-		redirectMsg(w, r, ret, fmt.Sprintf("Deleted %d %s", n, docs))
+		redirectMsg(w, r, ret, fmt.Sprintf(done, n, docs))
 		return
 	case "reprocess":
 		for _, id := range ids {
@@ -518,7 +541,10 @@ func (s *Server) uiDocument(w http.ResponseWriter, r *http.Request) {
 		Preview   string
 		Msg       string
 	}{Base: s.base(ctx, d.Title, "all"), Doc: d, Msg: r.URL.Query().Get("msg"), Back: "/"}
-	if d.Inbox {
+	switch {
+	case d.Deleted != "":
+		data.Active, data.Back = "trash", "/trash"
+	case d.Inbox:
 		data.Active, data.Back = "inbox", "/inbox"
 	}
 	if data.Entities, err = s.loadEntities(ctx); err != nil {
@@ -604,14 +630,50 @@ func (s *Server) uiSaveDocument(w http.ResponseWriter, r *http.Request) {
 func (s *Server) uiDeleteDocument(w http.ResponseWriter, r *http.Request) {
 	id, err := pathID(r)
 	if err == nil {
-		err = s.Ingester.Delete(r.Context(), id)
+		err = s.Ingester.Trash(r.Context(), id)
 	}
 	if err != nil {
 		s.uiError(w, r, err)
 		return
 	}
 	s.touched()
-	redirectMsg(w, r, safeReturn(r.FormValue("return")), "Document deleted")
+	redirectMsg(w, r, safeReturn(r.FormValue("return")), "Moved to the trash")
+}
+
+func (s *Server) uiRestoreDocument(w http.ResponseWriter, r *http.Request) {
+	id, err := pathID(r)
+	if err == nil {
+		err = s.Ingester.Restore(r.Context(), id)
+	}
+	if err != nil {
+		s.uiError(w, r, err)
+		return
+	}
+	s.touched()
+	redirectMsg(w, r, fmt.Sprintf("/documents/%d", id), "Restored")
+}
+
+func (s *Server) uiDeleteForever(w http.ResponseWriter, r *http.Request) {
+	id, err := pathID(r)
+	if err == nil {
+		err = s.Ingester.DeleteForever(r.Context(), id)
+	}
+	if err != nil {
+		s.uiError(w, r, err)
+		return
+	}
+	s.touched()
+	redirectMsg(w, r, "/trash", "Deleted for good")
+}
+
+func (s *Server) uiEmptyTrash(w http.ResponseWriter, r *http.Request) {
+	n, err := s.Ingester.EmptyTrash(r.Context())
+	if err != nil {
+		s.uiError(w, r, err)
+		return
+	}
+	s.touched()
+	redirectMsg(w, r, "/trash", fmt.Sprintf("Deleted %d %s for good", n, map[bool]string{true: "document", false: "documents"}[n == 1]))
 }
 
 func (s *Server) uiReprocess(w http.ResponseWriter, r *http.Request) {
@@ -737,7 +799,7 @@ func (s *Server) uiActivity(w http.ResponseWriter, r *http.Request) {
 		Busy       bool
 		Msg        string
 		ConsumeDir string
-	}{s.base(r.Context(), "Activity", "activity"), tasks, busy, r.URL.Query().Get("msg"), s.ConsumeDir})
+	}{s.base(r.Context(), "Activity", "activity"), tasks, busy, r.URL.Query().Get("msg"), s.Settings.Get().ConsumeDir})
 }
 
 func (s *Server) uiLogin(w http.ResponseWriter, r *http.Request) {
@@ -749,19 +811,16 @@ func (s *Server) uiLogin(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) uiLoginPost(w http.ResponseWriter, r *http.Request) {
 	r.ParseForm()
-	if s.Token == "" {
+	if !s.Settings.PasswordRequired() {
 		http.Redirect(w, r, "/", http.StatusSeeOther)
 		return
 	}
-	if subtle.ConstantTimeCompare([]byte(r.FormValue("token")), []byte(s.Token)) != 1 {
+	if !s.Settings.CheckPassword(r.FormValue("token")) {
 		time.Sleep(time.Second)
 		http.Redirect(w, r, "/login?err", http.StatusSeeOther)
 		return
 	}
-	http.SetCookie(w, &http.Cookie{
-		Name: cookieName, Value: s.sessionValue(), Path: "/", HttpOnly: true,
-		SameSite: http.SameSiteStrictMode, MaxAge: 90 * 24 * 3600, Secure: r.TLS != nil,
-	})
+	s.signIn(w, r)
 	http.Redirect(w, r, "/", http.StatusSeeOther)
 }
 

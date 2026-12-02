@@ -70,8 +70,9 @@ func (s *Server) apiSearch(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
 	limit, _ := strconv.Atoi(q.Get("limit"))
 	offset, _ := strconv.Atoi(q.Get("offset"))
+	trash, _ := strconv.ParseBool(q.Get("trash"))
 	res, err := s.Store.Search(r.Context(), store.SearchOptions{
-		Query: q.Get("q"), Sort: q.Get("sort"), Limit: limit, Offset: offset,
+		Query: q.Get("q"), Sort: q.Get("sort"), Limit: limit, Offset: offset, Trash: trash,
 	})
 	if err != nil {
 		writeErr(w, err)
@@ -264,20 +265,30 @@ func (s *Server) apiBulk(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	delete(body, "documents")
-	if raw, ok := body["delete"]; ok {
-		var del bool
-		json.Unmarshal(raw, &del)
-		if del {
-			for _, id := range ids {
-				if err := s.Ingester.Delete(r.Context(), id); err != nil {
-					writeErr(w, err)
-					return
-				}
-			}
-			s.touched()
-			writeJSON(w, http.StatusOK, map[string]any{"deleted": ids})
-			return
+	flag := func(k string) bool {
+		var v bool
+		json.Unmarshal(body[k], &v)
+		delete(body, k)
+		return v
+	}
+	del, permanent, restore := flag("delete"), flag("permanent"), flag("restore")
+	if del || restore {
+		op, key := s.Ingester.Trash, "trashed"
+		switch {
+		case restore:
+			op, key = s.Ingester.Restore, "restored"
+		case permanent:
+			op, key = s.Ingester.DeleteForever, "deleted"
 		}
+		for _, id := range ids {
+			if err := op(r.Context(), id); err != nil {
+				writeErr(w, err)
+				return
+			}
+		}
+		s.touched()
+		writeJSON(w, http.StatusOK, map[string]any{key: ids})
+		return
 	}
 	u, err := s.parseUpdate(r.Context(), body)
 	if err == nil {
@@ -290,10 +301,16 @@ func (s *Server) apiBulk(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"updated": ids})
 }
 
+// apiDeleteDocument moves a document to the trash, or with
+// ?permanent=true deletes it for good.
 func (s *Server) apiDeleteDocument(w http.ResponseWriter, r *http.Request) {
 	id, err := pathID(r)
 	if err == nil {
-		err = s.Ingester.Delete(r.Context(), id)
+		if p, _ := strconv.ParseBool(r.URL.Query().Get("permanent")); p {
+			err = s.Ingester.DeleteForever(r.Context(), id)
+		} else {
+			err = s.Ingester.Trash(r.Context(), id)
+		}
 	}
 	if err != nil {
 		writeErr(w, err)
@@ -362,6 +379,12 @@ func (s *Server) apiUpload(w http.ResponseWriter, r *http.Request) {
 		}
 		multi = func(k string) []string { return r.URL.Query()[k] }
 	}
+	if err := tmp.Sync(); err != nil {
+		tmp.Close()
+		cleanup()
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
 	if err := tmp.Close(); err != nil {
 		cleanup()
 		writeError(w, http.StatusInternalServerError, err.Error())
@@ -379,7 +402,12 @@ func (s *Server) apiUpload(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, err)
 		return
 	}
-	task := s.Ingester.Submit(tmpPath, name, opts, func(ingest.Task) { cleanup() })
+	task, err := s.Ingester.SubmitFile(tmpPath, name, opts)
+	if err != nil {
+		cleanup()
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
 	if v, _ := strconv.ParseBool(r.URL.Query().Get("wait")); v {
 		wctx, cancel := context.WithTimeout(ctx, 30*time.Minute)
 		defer cancel()
@@ -449,9 +477,10 @@ func (s *Server) serveFile(preferArchive, download bool) http.HandlerFunc {
 			writeErr(w, err)
 			return
 		}
-		path, ctype, name := filepath.Join(s.Ingester.OriginalsDir(), d.Path), d.Mime, d.OriginalName
+		trashed := d.Deleted != ""
+		path, ctype, name := s.Ingester.FilePath(trashed, false, d.Path), d.Mime, d.OriginalName
 		if preferArchive && d.ArchivePath != "" {
-			path, ctype = filepath.Join(s.Ingester.ArchiveDir(), d.ArchivePath), "application/pdf"
+			path, ctype = s.Ingester.FilePath(trashed, true, d.ArchivePath), "application/pdf"
 			name = strings.TrimSuffix(name, filepath.Ext(name)) + ".pdf"
 		}
 		f, err := os.Open(path)
@@ -781,4 +810,27 @@ func (s *Server) apiDiscardTask(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)
+}
+
+func (s *Server) apiRestoreDocument(w http.ResponseWriter, r *http.Request) {
+	id, err := pathID(r)
+	if err == nil {
+		err = s.Ingester.Restore(r.Context(), id)
+	}
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	s.touched()
+	s.apiGetDocument(w, r)
+}
+
+func (s *Server) apiEmptyTrash(w http.ResponseWriter, r *http.Request) {
+	n, err := s.Ingester.EmptyTrash(r.Context())
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	s.touched()
+	writeJSON(w, http.StatusOK, map[string]any{"deleted": n})
 }

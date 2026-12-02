@@ -16,6 +16,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 	"unicode"
 )
 
@@ -44,7 +45,12 @@ type Result struct {
 var ErrUnsupported = errors.New("unsupported file type")
 
 // Required lists the external programs paperfull needs.
-var Required = []string{"tesseract", "pdftotext", "pdftoppm", "pdfinfo", "pdfunite"}
+var Required = []string{"tesseract", "pdftotext", "pdftoppm", "pdfinfo", "pdfunite", "pdfseparate"}
+
+// ToolTimeout is how long one run of an external program (tesseract on a
+// page, pdftoppm on a document, …) may take before it is stopped. Without
+// it, one file that makes a program hang would block everything after it.
+var ToolTimeout = 10 * time.Minute
 
 func CheckTools() error {
 	var missing []string
@@ -177,12 +183,22 @@ func Process(ctx context.Context, cfg Config, src, workdir string) (*Result, err
 }
 
 func run(ctx context.Context, name string, args ...string) ([]byte, error) {
+	if ToolTimeout > 0 {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, ToolTimeout)
+		defer cancel()
+	}
 	cmd := exec.CommandContext(ctx, name, args...)
+	// Don't wait forever for output pipes held open by a killed program.
+	cmd.WaitDelay = 5 * time.Second
 	// Parallelism is done per page; stop tesseract from also spawning threads.
 	cmd.Env = append(os.Environ(), "OMP_THREAD_LIMIT=1")
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &stdout, &stderr
 	if err := cmd.Run(); err != nil {
+		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+			return nil, fmt.Errorf("%s took longer than %s and was stopped", name, ToolTimeout)
+		}
 		msg := strings.TrimSpace(stderr.String())
 		if len(msg) > 500 {
 			msg = msg[len(msg)-500:]
@@ -206,22 +222,29 @@ func pdfPages(ctx context.Context, src string) (int, error) {
 	return strconv.Atoi(string(m[1]))
 }
 
-// hasTextLayer is true when most pages already carry real text.
-func hasTextLayer(text string, pages int) bool {
-	parts := strings.Split(text, "\f")
-	good := 0
-	for _, p := range parts {
-		letters := 0
-		for _, r := range p {
-			if unicode.IsLetter(r) {
-				letters++
-			}
-		}
-		if letters >= 30 {
-			good++
+// letterCount counts letters, to tell real text from stray marks.
+func letterCount(s string) int {
+	n := 0
+	for _, r := range s {
+		if unicode.IsLetter(r) {
+			n++
 		}
 	}
-	return pages > 0 && good*2 > pages
+	return n
+}
+
+// minPageLetters is how many letters a page needs to count as having text.
+const minPageLetters = 30
+
+// pageTexts splits pdftotext output into its pages. ok is false when the
+// count doesn't match (then the pages can't be told apart reliably).
+func pageTexts(out string, pages int) ([]string, bool) {
+	parts := strings.Split(out, "\f")
+	// pdftotext ends every page with a form feed, so there's one more part.
+	if len(parts) != pages+1 {
+		return nil, false
+	}
+	return parts[:pages], true
 }
 
 func processPDF(ctx context.Context, cfg Config, src, workdir string) (*Result, error) {
@@ -235,9 +258,27 @@ func processPDF(ctx context.Context, cfg Config, src, workdir string) (*Result, 
 	res := &Result{Pages: pages, Mime: "application/pdf"}
 	if cfg.Mode != "always" {
 		out, err := run(ctx, "pdftotext", "-layout", "-enc", "UTF-8", src, "-")
-		if err == nil && hasTextLayer(string(out), pages) {
-			res.Text = CleanText(string(out))
-			return res, nil
+		if err == nil {
+			if texts, ok := pageTexts(string(out), pages); ok {
+				var scanned []int // 0-based
+				for i, t := range texts {
+					if letterCount(t) < minPageLetters {
+						scanned = append(scanned, i)
+					}
+				}
+				switch {
+				case len(scanned) == 0:
+					res.Text = CleanText(string(out))
+					return res, nil
+				case len(scanned) < pages:
+					// Some pages have text, some are scans (a scanned
+					// attachment, a signed last page): read only the scans.
+					return processMixed(ctx, cfg, src, workdir, res, texts, scanned)
+				}
+			} else if letterCount(string(out)) >= minPageLetters*pages {
+				res.Text = CleanText(string(out))
+				return res, nil
+			}
 		}
 	}
 	prefix := filepath.Join(workdir, "page")
@@ -249,19 +290,74 @@ func processPDF(ctx context.Context, cfg Config, src, workdir string) (*Result, 
 		return nil, errors.New("pdftoppm produced no pages")
 	}
 	sort.Strings(imgs) // pdftoppm zero-pads page numbers
-	text, archive, err := ocrPages(ctx, cfg, imgs, workdir, true)
+	texts, pdfs, err := ocrEach(ctx, cfg, imgs, workdir, true)
 	if err != nil {
 		return nil, err
 	}
-	res.Text, res.ArchivePath = text, archive
+	archive, err := unite(ctx, pdfs, workdir)
+	if err != nil {
+		return nil, err
+	}
+	res.Text, res.ArchivePath = CleanText(strings.Join(texts, "\n\f\n")), archive
+	return res, nil
+}
+
+// processMixed OCRs the given pages of a PDF whose other pages already have
+// text, and builds a searchable PDF from the original text pages and the
+// OCR'd ones.
+func processMixed(ctx context.Context, cfg Config, src, workdir string, res *Result, texts []string, scanned []int) (*Result, error) {
+	imgs := make([]string, len(scanned))
+	for i, p := range scanned {
+		base := filepath.Join(workdir, fmt.Sprintf("scan-%05d", p+1))
+		n := strconv.Itoa(p + 1)
+		if _, err := run(ctx, "pdftoppm", "-f", n, "-l", n, "-singlefile", "-r", strconv.Itoa(cfg.DPI),
+			"-jpeg", "-jpegopt", "quality=90", src, base); err != nil {
+			return nil, err
+		}
+		imgs[i] = base + ".jpg"
+	}
+	ocrTexts, ocrPDFs, err := ocrEach(ctx, cfg, imgs, workdir, true)
+	if err != nil {
+		return nil, err
+	}
+	found := 0
+	for _, t := range ocrTexts {
+		found += letterCount(t)
+	}
+	if found < minPageLetters {
+		// Blank or picture-only pages: the text we have is all there is,
+		// and the original stays the best copy to look at.
+		res.Text = CleanText(strings.Join(texts, "\n\f\n"))
+		return res, nil
+	}
+	if _, err := run(ctx, "pdfseparate", src, filepath.Join(workdir, "orig-%d.pdf")); err != nil {
+		return nil, err
+	}
+	all := make([]string, len(texts))
+	for i := range texts {
+		all[i] = filepath.Join(workdir, fmt.Sprintf("orig-%d.pdf", i+1))
+	}
+	for i, p := range scanned {
+		texts[p], all[p] = ocrTexts[i], ocrPDFs[i]
+	}
+	archive, err := unite(ctx, all, workdir)
+	if err != nil {
+		return nil, err
+	}
+	res.Text, res.ArchivePath = CleanText(strings.Join(texts, "\n\f\n")), archive
 	return res, nil
 }
 
 func processImage(ctx context.Context, cfg Config, src, workdir, mime string) (*Result, error) {
-	text, archive, err := ocrPages(ctx, cfg, []string{src}, workdir, false)
+	texts, pdfs, err := ocrEach(ctx, cfg, []string{src}, workdir, false)
 	if err != nil {
 		return nil, err
 	}
+	archive, err := unite(ctx, pdfs, workdir)
+	if err != nil {
+		return nil, err
+	}
+	text := CleanText(strings.Join(texts, "\n\f\n"))
 	pages := 1
 	if archive != "" {
 		if n, err := pdfPages(ctx, archive); err == nil {
@@ -279,9 +375,9 @@ func tesseractArgs(cfg Config, in, outBase string, setDPI bool) []string {
 	return append(args, "pdf", "txt")
 }
 
-// ocrPages runs tesseract on each image in parallel and merges the per-page
-// searchable PDFs into one.
-func ocrPages(ctx context.Context, cfg Config, imgs []string, workdir string, fromPDF bool) (string, string, error) {
+// ocrEach runs tesseract on each image in parallel and returns the text
+// and a searchable one-page PDF per image.
+func ocrEach(ctx context.Context, cfg Config, imgs []string, workdir string, fromPDF bool) ([]string, []string, error) {
 	jobs := max(cfg.Jobs, 1)
 	texts := make([]string, len(imgs))
 	pdfs := make([]string, len(imgs))
@@ -313,19 +409,21 @@ func ocrPages(ctx context.Context, cfg Config, imgs []string, workdir string, fr
 	}
 	wg.Wait()
 	if err := errors.Join(errs...); err != nil {
-		return "", "", err
+		return nil, nil, err
 	}
+	return texts, pdfs, nil
+}
+
+// unite joins one-page PDFs into workdir/archive.pdf.
+func unite(ctx context.Context, pdfs []string, workdir string) (string, error) {
 	archive := filepath.Join(workdir, "archive.pdf")
 	if len(pdfs) == 1 {
-		if err := os.Rename(pdfs[0], archive); err != nil {
-			return "", "", err
-		}
-	} else {
-		if _, err := run(ctx, "pdfunite", append(pdfs, archive)...); err != nil {
-			return "", "", err
-		}
+		return archive, os.Rename(pdfs[0], archive)
 	}
-	return CleanText(strings.Join(texts, "\n\f\n")), archive, nil
+	if _, err := run(ctx, "pdfunite", append(append([]string{}, pdfs...), archive)...); err != nil {
+		return "", err
+	}
+	return archive, nil
 }
 
 // Thumbnail renders the first page of a PDF as a JPEG at dst.

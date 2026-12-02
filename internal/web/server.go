@@ -2,19 +2,20 @@
 package web
 
 import (
-	"crypto/sha256"
 	"crypto/subtle"
 	"embed"
-	"encoding/hex"
 	"html/template"
 	"io/fs"
 	"log/slog"
+	"net"
 	"net/http"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"paperfull/internal/classify"
 	"paperfull/internal/ingest"
+	"paperfull/internal/settings"
 	"paperfull/internal/store"
 )
 
@@ -25,13 +26,24 @@ type Server struct {
 	Store    *store.Store
 	Ingester *ingest.Ingester
 	Cls      *classify.Classifier
-	Token    string // empty = no authentication
-	// ConsumeDir is shown in the UI so people know where to drop scans.
-	ConsumeDir string
-	Log        *slog.Logger
+	// Settings holds the password, watched folder and everything else that
+	// is set up in the browser.
+	Settings *settings.Manager
+	Log      *slog.Logger
+	// LocalOnly is set while listening on a loopback address only. Without
+	// a password, requests must then also name this machine as their host,
+	// which stops web pages from reaching paperfull through DNS rebinding.
+	LocalOnly atomic.Bool
+	// Port is the port paperfull listens on, for showing addresses.
+	Port int
+	// Checks, if set, reports problems with the installation (missing
+	// programs or languages), shown on every page.
+	Checks func() []Problem
 
 	tmpl   *template.Template
 	events hub
+	checks checkCache
+	pull   puller
 }
 
 const cookieName = "paperfull_session"
@@ -57,6 +69,8 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/documents/{id}/thumb", s.serveThumb)
 	mux.HandleFunc("GET /api/documents/{id}/suggestions", s.apiSuggestions)
 	mux.HandleFunc("POST /api/documents/{id}/reprocess", s.apiReprocess)
+	mux.HandleFunc("POST /api/documents/{id}/restore", s.apiRestoreDocument)
+	mux.HandleFunc("POST /api/trash/empty", s.apiEmptyTrash)
 	mux.HandleFunc("POST /api/documents/{id}/ai", s.apiAISuggest)
 	mux.HandleFunc("GET /api/tasks", s.apiTasks)
 	mux.HandleFunc("GET /api/tasks/{id}", s.apiTask)
@@ -79,46 +93,96 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /documents/{id}", s.uiSaveDocument)
 	mux.HandleFunc("POST /documents/{id}/delete", s.uiDeleteDocument)
 	mux.HandleFunc("POST /documents/{id}/reprocess", s.uiReprocess)
+	mux.HandleFunc("POST /documents/{id}/restore", s.uiRestoreDocument)
+	mux.HandleFunc("POST /documents/{id}/delete-forever", s.uiDeleteForever)
+	mux.HandleFunc("GET /trash", s.uiTrash)
+	mux.HandleFunc("POST /trash/empty", s.uiEmptyTrash)
 	mux.HandleFunc("GET /organize/{kind}", s.uiOrganize)
 	mux.HandleFunc("POST /organize/{kind}", s.uiCreateEntity)
 	mux.HandleFunc("POST /organize/{kind}/{id}", s.uiUpdateEntity)
 	mux.HandleFunc("POST /organize/{kind}/{id}/delete", s.uiDeleteEntity)
 	mux.HandleFunc("GET /activity", s.uiActivity)
+	mux.HandleFunc("GET /setup", s.uiSetup)
+	mux.HandleFunc("POST /setup", s.uiSaveSettings)
+	mux.HandleFunc("GET /settings", s.uiSettings)
+	mux.HandleFunc("POST /settings", s.uiSaveSettings)
+	mux.HandleFunc("GET /api/setup/ai", s.apiCheckAI)
+	mux.HandleFunc("GET /api/setup/ai/pull", s.apiPullStatus)
 	mux.HandleFunc("GET /login", s.uiLogin)
 	mux.HandleFunc("POST /login", s.uiLoginPost)
 	mux.HandleFunc("POST /logout", s.uiLogout)
 	static, _ := fs.Sub(assets, "assets")
 	mux.Handle("GET /static/", http.StripPrefix("/static/", http.FileServerFS(static)))
 
-	return s.logRequests(s.auth(mux))
+	// Forms and fetches from other websites must not change anything here.
+	// The browser says where a request comes from (Sec-Fetch-Site, Origin);
+	// scripts using the API send neither and are not affected.
+	cop := http.NewCrossOriginProtection()
+	cop.SetDenyHandler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		s.Log.Warn("blocked a request from another website", "method", r.Method, "path", r.URL.Path, "origin", r.Header.Get("Origin"))
+		http.Error(w, "Requests from other websites are not allowed.", http.StatusForbidden)
+	}))
+	return s.logRequests(s.checkHost(cop.Handler(s.auth(mux))))
 }
 
-func (s *Server) sessionValue() string {
-	h := sha256.Sum256([]byte("paperfull-session:" + s.Token))
-	return hex.EncodeToString(h[:])
+func (s *Server) checkHost(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if s.LocalOnly.Load() && !s.Settings.PasswordRequired() && !localHost(r.Host) {
+			http.Error(w, "paperfull only answers to localhost here. To reach it from other devices, allow that in Settings (it asks for a password).", http.StatusForbidden)
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
+func localHost(hostport string) bool {
+	host, _, err := net.SplitHostPort(hostport)
+	if err != nil {
+		host = hostport
+	}
+	host = strings.Trim(host, "[]")
+	if host == "localhost" || strings.HasSuffix(host, ".localhost") {
+		return true
+	}
+	ip := net.ParseIP(host)
+	return ip != nil && ip.IsLoopback()
 }
 
 func (s *Server) authorized(r *http.Request) bool {
-	if s.Token == "" {
+	if !s.Settings.PasswordRequired() {
 		return true
 	}
 	if h := r.Header.Get("Authorization"); h != "" {
 		for _, p := range []string{"Bearer ", "Token "} {
 			if strings.HasPrefix(h, p) {
-				return subtle.ConstantTimeCompare([]byte(strings.TrimPrefix(h, p)), []byte(s.Token)) == 1
+				return s.Settings.CheckToken(strings.TrimPrefix(h, p))
 			}
 		}
 	}
 	if c, err := r.Cookie(cookieName); err == nil {
-		return subtle.ConstantTimeCompare([]byte(c.Value), []byte(s.sessionValue())) == 1
+		return subtle.ConstantTimeCompare([]byte(c.Value), []byte(s.Settings.SessionValue())) == 1
 	}
 	return false
+}
+
+// signIn gives the browser a login cookie.
+func (s *Server) signIn(w http.ResponseWriter, r *http.Request) {
+	http.SetCookie(w, &http.Cookie{
+		Name: cookieName, Value: s.Settings.SessionValue(), Path: "/", HttpOnly: true,
+		SameSite: http.SameSiteStrictMode, MaxAge: 90 * 24 * 3600, Secure: r.TLS != nil,
+	})
 }
 
 func (s *Server) auth(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		p := r.URL.Path
 		if p == "/login" || strings.HasPrefix(p, "/static/") || s.authorized(r) {
+			// Before the first setup, pages lead to the setup screen.
+			if r.Method == http.MethodGet && !s.Settings.Get().SetupDone && !strings.HasPrefix(p, "/api/") &&
+				!strings.HasPrefix(p, "/static/") && p != "/setup" && p != "/login" {
+				http.Redirect(w, r, "/setup", http.StatusSeeOther)
+				return
+			}
 			next.ServeHTTP(w, r)
 			return
 		}

@@ -679,4 +679,61 @@
   } else if ($('[data-autorefresh]')) {
     setTimeout(() => location.reload(), 2500);
   }
+
+  // ---------- setup & settings ----------
+  document.addEventListener('click', e => {
+    const c = e.target.closest('[data-copy]');
+    if (!c) return;
+    navigator.clipboard?.writeText(c.dataset.copy).then(() => toast('Copied'));
+  });
+  const sform = $('#settingsform');
+  if (sform) {
+    const pwbox = $('#pwbox');
+    const syncAccess = () => {
+      const net = sform.querySelector('input[name=access][value=network]');
+      if (pwbox && net) pwbox.hidden = !net.checked && !pwbox.querySelector('[name=remove_password]');
+    };
+    sform.querySelectorAll('[data-access]').forEach(r => r.addEventListener('change', syncAccess));
+    syncAccess();
+    sform.querySelectorAll('[data-toggles]').forEach(cb => {
+      const target = $(cb.dataset.toggles);
+      const sync = () => { if (target) target.hidden = !cb.checked; };
+      cb.addEventListener('change', sync); sync();
+    });
+
+    const check = $('[data-ai-check]');
+    check?.addEventListener('click', async () => {
+      check.disabled = true;
+      try {
+        const url = $('#ai-url')?.value || '';
+        const res = await fetch('/api/setup/ai?url=' + encodeURIComponent(url));
+        const ai = await res.json();
+        $('#ai-found').hidden = !ai.reachable;
+        $('#ai-missing').hidden = ai.reachable;
+        $('#ai-where').textContent = ai.url;
+        if (ai.reachable) {
+          const sel = $('#ai-model');
+          sel.innerHTML = '';
+          for (const m of ai.models) sel.add(new Option(m.name, m.name, false, m.name === ai.suggested));
+          if (ai.download) sel.add(new Option(ai.suggested + ' (recommended, downloaded when you save)', ai.suggested, true, true));
+          const on = sform.querySelector('input[name=ai]');
+          if (on && !ai.download) on.checked = true;
+          $('#ai-note').textContent = ai.download ? 'The download takes a few minutes; documents are added without AI suggestions until it is done.' : '';
+        }
+        toast(ai.reachable ? 'Ollama found' : 'Ollama not found');
+      } finally { check.disabled = false; }
+    });
+
+    const pull = $('#pull');
+    if (pull && !pull.hidden) {
+      const poll = async () => {
+        const st = await (await fetch('/api/setup/ai/pull')).json();
+        $('#pull-text').textContent = st.text || '';
+        $('#pull-bar').value = st.percent || 0;
+        if (st.running) setTimeout(poll, 1500);
+        else { pull.hidden = true; if (st.done) toast('AI model ready'); else if (st.error) toast('Download failed: ' + st.error); }
+      };
+      setTimeout(poll, 1500);
+    }
+  }
 })();

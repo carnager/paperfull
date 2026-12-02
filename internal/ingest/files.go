@@ -129,7 +129,8 @@ func copyFile(src, dst string) error {
 	}
 	defer in.Close()
 	tmp := dst + ".tmp"
-	out, err := os.OpenFile(tmp, os.O_CREATE|os.O_WRONLY|os.O_EXCL, 0o644)
+	// Truncate rather than fail: a .tmp left by a crash mustn't block this name forever.
+	out, err := os.OpenFile(tmp, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o644)
 	if err != nil {
 		return err
 	}
@@ -160,7 +161,12 @@ func moveFile(src, dst string) error {
 	if err := copyFile(src, dst); err != nil {
 		return err
 	}
-	return os.Remove(src)
+	if err := os.Remove(src); err != nil {
+		// Don't leave the file in two places.
+		os.Remove(dst)
+		return err
+	}
+	return nil
 }
 
 func removeAndPrune(root, rel string) {

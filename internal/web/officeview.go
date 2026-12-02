@@ -3,7 +3,6 @@ package web
 import (
 	"html"
 	"net/http"
-	"path/filepath"
 
 	"paperfull/internal/ocr"
 )
@@ -57,7 +56,7 @@ func (s *Server) uiOfficeView(w http.ResponseWriter, r *http.Request) {
 
 	body, err := "", ocr.ErrUnsupported
 	if ocr.IsOffice(d.Mime) {
-		body, err = ocr.RenderOfficeHTML(filepath.Join(s.Ingester.OriginalsDir(), d.Path), d.Mime)
+		body, err = ocr.RenderOfficeHTML(s.Ingester.FilePath(d.Deleted != "", false, d.Path), d.Mime)
 	}
 	if err != nil || body == "" {
 		if err != nil {

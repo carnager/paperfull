@@ -5,9 +5,8 @@ Wants=network-online.target
 After=network-online.target
 
 [Service]
+# Everything else is set up in the browser at http://localhost:8484.
 Environment=PAPERFULL_DATA=%h/.local/share/paperfull
-Environment=PAPERFULL_CONSUME=%h/Scans/inbox
-Environment=PAPERFULL_LISTEN=127.0.0.1:8484
 EnvironmentFile=-%E/paperfull.env
 ExecStart=/usr/bin/paperfull
 WorkingDirectory=%h

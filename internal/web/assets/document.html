@@ -3,10 +3,11 @@
   <header class="dochead">
     <a class="iconbtn" href="{{.Back}}" data-back title="Back (Esc)" aria-label="Back"><svg class="i"><use href="#i-left"/></svg></a>
     <div class="dochead-title">
-      {{if .Doc.Inbox}}<span class="pill new">Inbox{{if gt .InboxCount 1}} · {{.InboxCount}} left{{end}}</span>{{else}}<span class="pill done"><svg class="i"><use href="#i-check"/></svg>Reviewed</span>{{end}}
+      {{if .Doc.Deleted}}<span class="pill trash"><svg class="i"><use href="#i-trash"/></svg>In the trash</span>{{else if .Doc.Inbox}}<span class="pill new">Inbox{{if gt .InboxCount 1}} · {{.InboxCount}} left{{end}}</span>{{else}}<span class="pill done"><svg class="i"><use href="#i-check"/></svg>Reviewed</span>{{end}}
       <span class="filename" title="Original file name">{{.Doc.OriginalName}}</span>
     </div>
     <div class="dochead-actions">
+      {{if .Doc.Deleted}}<button class="btn primary" form="restoreform"><svg class="i"><use href="#i-restore"/></svg>Restore</button>{{end}}
       <a class="btn ghost" href="/api/documents/{{.Doc.ID}}/{{if .Doc.ArchivePath}}archive{{else}}original{{end}}"><svg class="i"><use href="#i-download"/></svg><span class="hide-sm">Download</span></a>
       <button class="iconbtn" type="button" popovertarget="pop-docmore" title="More" aria-label="More actions"><svg class="i"><use href="#i-more"/></svg></button>
     </div>
@@ -85,14 +86,22 @@
   <div class="menu-items">
     {{if not .Doc.Inbox}}<button class="menu-btn" form="docform" name="op" value="to_inbox"><svg class="i"><use href="#i-inbox"/></svg>Move back to inbox</button>{{end}}
     <a class="menu-btn" href="/api/documents/{{.Doc.ID}}/original"><svg class="i"><use href="#i-download"/></svg>Download original file</a>
+    {{if .Doc.Deleted}}
+    <hr>
+    <form method="post" action="/documents/{{.Doc.ID}}/delete-forever">
+      <button class="menu-btn danger" data-confirm-title="Delete for good?" data-confirm="“{{.Doc.Title}}” and its files will be deleted for good. This can't be undone." data-confirm-ok="Delete for good"><svg class="i"><use href="#i-trash"/></svg>Delete for good</button>
+    </form>
+    {{else}}
     <form method="post" action="/documents/{{.Doc.ID}}/reprocess"><button class="menu-btn"><svg class="i"><use href="#i-refresh"/></svg>Read text again</button></form>
     <hr>
     <form method="post" action="/documents/{{.Doc.ID}}/delete">
       <input type="hidden" name="return" value="{{.Back}}">
-      <button class="menu-btn danger" data-confirm-title="Delete this document?" data-confirm="“{{.Doc.Title}}” and its files will be removed from your archive."><svg class="i"><use href="#i-trash"/></svg>Delete</button>
+      <button class="menu-btn danger" data-confirm-title="Move to the trash?" data-confirm="“{{.Doc.Title}}” goes to the trash. You can restore it from there." data-confirm-ok="Move to trash"><svg class="i"><use href="#i-trash"/></svg>Delete</button>
     </form>
+    {{end}}
   </div>
 </div>
+{{if .Doc.Deleted}}<form method="post" action="/documents/{{.Doc.ID}}/restore" id="restoreform" hidden></form>{{end}}
 {{template "datalists" .Entities}}
 <script type="application/json" id="tagdata">{{.AllTags}}</script>
 {{template "bottom"}}{{end}}

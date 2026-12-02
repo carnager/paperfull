@@ -6,8 +6,11 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"net/http"
+	"slices"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -15,7 +18,7 @@ import (
 
 type Client struct {
 	URL   string // e.g. http://127.0.0.1:11434
-	Model string // e.g. qwen2.5:7b
+	Model string // e.g. qwen3.6:35b-a3b
 	HTTP  *http.Client
 }
 
@@ -84,9 +87,12 @@ func (c *Client) Suggest(ctx context.Context, text string, senders []string) (Su
 	}
 	user := "Known senders (for spelling only): " + limitList(senders, 300) + "\n\nDocument text:\n" + text
 	body, _ := json.Marshal(map[string]any{
-		"model":      c.Model,
-		"stream":     false,
-		"format":     schema,
+		"model":  c.Model,
+		"stream": false,
+		"format": schema,
+		// Thinking models (qwen3.x) would reason for many seconds before
+		// filling four fields; it doesn't help here. Ignored by others.
+		"think":      false,
 		"keep_alive": "15m",
 		"options":    map[string]any{"temperature": 0},
 		"messages": []map[string]string{
@@ -162,4 +168,107 @@ func (c *Client) Check(ctx context.Context) error {
 		have = append(have, m.Name)
 	}
 	return fmt.Errorf("model %q is not installed in Ollama (run: ollama pull %s; installed: %s)", c.Model, c.Model, strings.Join(have, ", "))
+}
+
+// Model is a model installed in Ollama.
+type Model struct {
+	Name string  `json:"name"`
+	GB   float64 `json:"gb"` // download size
+}
+
+// Models lists the models installed in the Ollama at url.
+func Models(ctx context.Context, url string) ([]Model, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, strings.TrimRight(url, "/")+"/api/tags", nil)
+	if err != nil {
+		return nil, err
+	}
+	resp, err := (&http.Client{Timeout: 5 * time.Second}).Do(req)
+	if err != nil {
+		return nil, fmt.Errorf("can't reach Ollama at %s", url)
+	}
+	defer resp.Body.Close()
+	var r struct {
+		Models []struct {
+			Name    string `json:"name"`
+			Size    int64  `json:"size"`
+			Details struct {
+				Families []string `json:"families"`
+			} `json:"details"`
+		} `json:"models"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&r); err != nil {
+		return nil, fmt.Errorf("%s doesn't answer like Ollama: %w", url, err)
+	}
+	out := []Model{}
+	for _, m := range r.Models {
+		// Embedding models (BERT and friends) can't write answers.
+		if strings.Contains(m.Name, "embed") || slices.ContainsFunc(m.Details.Families, func(f string) bool { return strings.Contains(f, "bert") }) {
+			continue
+		}
+		out = append(out, Model{Name: strings.TrimSuffix(m.Name, ":latest"), GB: float64(m.Size) / (1 << 30)})
+	}
+	return out, nil
+}
+
+// Recommended models, best first, with the GPU memory (GB) they need to run
+// at a decent speed. All handle German and English letters well.
+var Recommended = []struct {
+	Name   string
+	NeedGB float64
+}{
+	{"qwen3.6:35b-a3b", 12},
+	{"qwen3:8b", 6},
+	{"qwen3:4b", 0},
+}
+
+// Suggest picks the model to offer: the best recommended one that is
+// already installed, otherwise the best that fits the GPU memory (0 =
+// unknown, then the small one). download tells whether it must be fetched.
+func SuggestModel(installed []Model, gpuGB float64) (name string, download bool) {
+	for _, r := range Recommended {
+		for _, m := range installed {
+			if m.Name == r.Name {
+				return r.Name, false
+			}
+		}
+	}
+	for _, r := range Recommended {
+		if gpuGB >= r.NeedGB {
+			return r.Name, true
+		}
+	}
+	return Recommended[len(Recommended)-1].Name, true
+}
+
+// Pull downloads a model into Ollama, calling progress with what Ollama
+// reports (a status text and, while downloading, bytes done and total).
+func Pull(ctx context.Context, url, model string, progress func(status string, done, total int64)) error {
+	body, _ := json.Marshal(map[string]any{"model": model, "stream": true})
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, strings.TrimRight(url, "/")+"/api/pull", bytes.NewReader(body))
+	if err != nil {
+		return err
+	}
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		return fmt.Errorf("can't reach Ollama at %s", url)
+	}
+	defer resp.Body.Close()
+	dec := json.NewDecoder(resp.Body)
+	for {
+		var m struct {
+			Status    string `json:"status"`
+			Completed int64  `json:"completed"`
+			Total     int64  `json:"total"`
+			Error     string `json:"error"`
+		}
+		if err := dec.Decode(&m); err == io.EOF {
+			return nil
+		} else if err != nil {
+			return err
+		}
+		if m.Error != "" {
+			return errors.New(m.Error)
+		}
+		progress(m.Status, m.Completed, m.Total)
+	}
 }

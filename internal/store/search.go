@@ -31,6 +31,7 @@ type SearchOptions struct {
 	Sort   string // relevance, created, -created, added, -added, title, -title
 	Limit  int
 	Offset int
+	Trash  bool // search the trash instead of the archive
 }
 
 type SearchResult struct {
@@ -249,6 +250,11 @@ func (s *Store) Search(ctx context.Context, o SearchOptions) (*SearchResult, err
 		args = append(args, bq.ftsExpr)
 		snippet = `highlight(docs_fts, 1, char(1), char(2))`
 	}
+	if o.Trash {
+		where = append(where, `d.deleted != ''`)
+	} else {
+		where = append(where, `d.deleted = ''`)
+	}
 	where = append(where, bq.where...)
 	args = append(args, bq.args...)
 	cond := ""
@@ -273,6 +279,8 @@ func (s *Store) Search(ctx context.Context, o SearchOptions) (*SearchResult, err
 		order = `d.added, d.id`
 	case "-added":
 		order = `d.added DESC, d.id DESC`
+	case "-deleted":
+		order = `d.deleted DESC, d.id DESC`
 	case "title":
 		order = `d.title COLLATE NOCASE, d.id`
 	case "-title":

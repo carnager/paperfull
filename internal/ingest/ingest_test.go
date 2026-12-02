@@ -56,6 +56,10 @@ func newEnv(t *testing.T, answers aiAnswers) *env {
 			}
 			json.NewDecoder(r.Body).Decode(&req)
 			text := req.Messages[len(req.Messages)-1].Content
+			// Only the letter, not the list of known senders sent along with it.
+			if _, doc, ok := strings.Cut(text, "Document text:"); ok {
+				text = doc
+			}
 			var s llm.Suggestion
 			for word, a := range answers {
 				if strings.Contains(text, word) {

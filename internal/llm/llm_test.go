@@ -48,6 +48,9 @@ func TestSuggestRequestAndAnswer(t *testing.T) {
 	if req["model"] != "qwen2.5:7b" || req["stream"] != false {
 		t.Errorf("model/stream not sent right: %v %v", req["model"], req["stream"])
 	}
+	if req["think"] != false {
+		t.Errorf("thinking not turned off: %v", req["think"])
+	}
 	if _, ok := req["format"].(map[string]any); !ok {
 		t.Error("no JSON schema sent as format")
 	}
@@ -138,5 +141,29 @@ func TestCheck(t *testing.T) {
 	}
 	if err := New("http://127.0.0.1:1", "m").Check(ctx); err == nil {
 		t.Error("want an error when Ollama isn't reachable")
+	}
+}
+
+func TestModelsAndSuggestion(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Write([]byte(`{"models":[{"name":"qwen2.5:7b","size":4700000000,"details":{"families":["qwen2"]}},
+			{"name":"bge-m3:latest","size":1200000000,"details":{"families":["bert"]}},
+			{"name":"qwen3:8b","size":5200000000,"details":{"families":["qwen3"]}}]}`))
+	}))
+	defer srv.Close()
+	models, err := Models(context.Background(), srv.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(models) != 2 || models[0].Name != "qwen2.5:7b" {
+		t.Errorf("embedding model should be left out: %+v", models)
+	}
+	if name, dl := SuggestModel(models, 24); name != "qwen3:8b" || dl {
+		t.Errorf("an installed recommended model should win: %s %v", name, dl)
+	}
+	for gb, want := range map[float64]string{24: "qwen3.6:35b-a3b", 8: "qwen3:8b", 4: "qwen3:4b", 0: "qwen3:4b"} {
+		if name, dl := SuggestModel(nil, gb); name != want || !dl {
+			t.Errorf("%v GB: %s %v, want %s", gb, name, dl, want)
+		}
 	}
 }

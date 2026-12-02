@@ -1,0 +1,154 @@
+{{define "fixednote"}}{{with .}}<p class="fixed-note">Set with <code>{{.}}</code>, so it can only be changed there.</p>{{end}}{{end}}
+
+{{define "cmd"}}{{with .}}<div class="cmd"><code>{{.}}</code><button class="iconbtn small" type="button" data-copy="{{.}}" title="Copy" aria-label="Copy command"><svg class="i"><use href="#i-copy"/></svg></button></div>{{end}}{{end}}
+
+{{define "settings"}}{{template "top" .Base}}
+<main class="page narrow settings">
+  <div class="pagehead">
+    <div>
+      {{if .Setup}}
+      <h1>Welcome to paperfull</h1>
+      <p class="sub">A few questions and you're ready. Everything here can be changed later in Settings.</p>
+      {{else}}
+      <h1>Settings</h1>
+      {{end}}
+    </div>
+  </div>
+  {{if .Err}}<div class="alert">{{.Err}}</div>{{end}}
+  {{if .Msg}}<div class="notice">{{.Msg}}</div>{{end}}
+
+  <form method="post" action="{{if .Setup}}/setup{{else}}/settings{{end}}" class="settings-form" id="settingsform">
+
+    {{/* ---- programs: only when something is missing, or on the settings page ---- */}}
+    {{$missing := false}}{{range .Tools}}{{if not .OK}}{{$missing = true}}{{end}}{{end}}
+    {{if or $missing (not .Setup)}}
+    <section class="card">
+      <h2>Programs paperfull uses</h2>
+      <ul class="checks">
+        {{range .Tools}}
+        <li class="{{if .OK}}ok{{else}}missing{{end}}">
+          <svg class="i"><use href="#i-{{if .OK}}check{{else}}x{{end}}"/></svg>
+          <div><b>{{.Name}}</b> <span class="muted">{{.Why}}</span>
+          {{if not .OK}}{{if .Command}}<p class="hint">Install it with:</p>{{template "cmd" .Command}}{{else}}<p class="hint">Not installed. Install it with your system's package manager.</p>{{end}}{{end}}</div>
+        </li>
+        {{end}}
+      </ul>
+      {{if $missing}}<p class="hint">After installing, <a href="">reload this page</a>. No restart needed.</p>{{end}}
+    </section>
+    {{end}}
+
+    {{/* ---- languages ---- */}}
+    <section class="card">
+      <h2>Which languages are your documents in?</h2>
+      {{$f := index .Fixed "languages"}}
+      {{if .Langs}}
+      <div class="langs">
+        {{range .Langs}}<label class="check"><input type="checkbox" name="lang" value="{{.Code}}" {{if .Checked}}checked{{end}} {{if $f}}disabled{{end}}>{{.Name}}</label>{{end}}
+      </div>
+      {{else}}
+      <p class="hint">Text recognition isn't installed yet, see above.</p>
+      {{end}}
+      {{with .LangHint}}<p class="hint">{{.Text}} Install it with:</p>{{template "cmd" .Command}}<p class="hint">and reload this page.</p>{{end}}
+      {{template "fixednote" $f}}
+    </section>
+
+    {{/* ---- dates ---- */}}
+    <section class="card">
+      <h2>How are dates written in your letters?</h2>
+      {{$f := index .Fixed "date_order"}}
+      <label class="radio"><input type="radio" name="date_order" value="DMY" {{if ne .S.DateOrder "MDY"}}checked{{end}} {{if $f}}disabled{{end}}><span><b>Day first</b> <span class="muted">03/04/2026 is 3 April 2026</span></span></label>
+      <label class="radio"><input type="radio" name="date_order" value="MDY" {{if eq .S.DateOrder "MDY"}}checked{{end}} {{if $f}}disabled{{end}}><span><b>Month first</b> <span class="muted">03/04/2026 is March 4, 2026</span></span></label>
+      {{template "fixednote" $f}}
+    </section>
+
+    {{/* ---- watched folder ---- */}}
+    <section class="card">
+      <h2>Watched folder</h2>
+      {{$f := index .Fixed "consume_dir"}}
+      <label class="check"><input type="checkbox" name="watch" value="1" {{if .S.ConsumeDir}}checked{{end}} {{if $f}}disabled{{end}} data-toggles="#consume-field">Add files that appear in a folder automatically</label>
+      <label class="field" id="consume-field">
+        <span>Folder</span>
+        <input name="consume_dir" value="{{.S.ConsumeDir}}" {{if $f}}disabled{{end}} autocomplete="off" spellcheck="false">
+      </label>
+      <p class="hint">Point your scanner or scan app at this folder. Files are moved into paperfull and removed from the folder. Files in sub-folders get the sub-folder's name as a tag. The folder is created if it doesn't exist.</p>
+      {{template "fixednote" $f}}
+    </section>
+
+    {{/* ---- access ---- */}}
+    <section class="card">
+      <h2>Who can open paperfull?</h2>
+      {{$f := index .Fixed "network"}}
+      <label class="radio"><input type="radio" name="access" value="local" {{if not .S.Network}}checked{{end}} {{if $f}}disabled{{end}} data-access><span><b>Only this computer</b> <span class="muted">at http://localhost:{{.Port}}</span></span></label>
+      <label class="radio"><input type="radio" name="access" value="network" {{if .S.Network}}checked{{end}} {{if $f}}disabled{{end}} data-access><span><b>Also other devices in my network</b> <span class="muted">your phone, a laptop. Needs a password.</span></span></label>
+      {{if and .Remote .S.Network}}<p class="hint warn">You're using paperfull from another device. Choosing “Only this computer” disconnects you.</p>{{end}}
+      {{template "fixednote" $f}}
+
+      <div class="pwbox" id="pwbox">
+        {{if .PWFixed}}
+          <p class="hint">The password is set with <code>{{index .Fixed "password"}}</code>.</p>
+        {{else}}
+          {{if .HasPW}}<p class="hint">A password is set. Fill in a new one only to change it.</p>{{end}}
+          <div class="field-row two">
+            <label class="field"><span>{{if .HasPW}}New password{{else}}Password{{end}}</span><input type="password" name="password" autocomplete="new-password" minlength="8"></label>
+            <label class="field"><span>Again</span><input type="password" name="password2" autocomplete="new-password" minlength="8"></label>
+          </div>
+          {{if and .HasPW (not .Setup)}}<label class="check"><input type="checkbox" name="remove_password" value="1">Remove the password (only possible with “Only this computer”)</label>{{end}}
+        {{end}}
+      </div>
+      {{if .S.Network}}{{if .Addresses}}
+      <p class="hint">Open paperfull on another device at:</p>
+      <ul class="addrs">{{range .Addresses}}<li><code>{{.}}</code></li>{{end}}</ul>
+      {{end}}{{end}}
+    </section>
+
+    {{/* ---- AI ---- */}}
+    <section class="card" id="ai-section" data-ai-url="{{.AI.URL}}">
+      <h2>AI suggestions <span class="muted small">optional</span></h2>
+      <p class="hint">A language model reads each new document and suggests sender, type, title and date. It runs on your own computer with <a href="https://ollama.com" target="_blank" rel="noopener">Ollama</a>; nothing leaves your machine.</p>
+      {{$f := index .Fixed "ai"}}
+      <div id="ai-found" {{if not .AI.Reachable}}hidden{{end}}>
+        <label class="check"><input type="checkbox" name="ai" value="1" {{if .AIOn}}checked{{end}} {{if $f}}disabled{{end}}>Use AI suggestions</label>
+        <label class="field">
+          <span>Model</span>
+          <select name="ai_model" id="ai-model" {{if $f}}disabled{{end}}>
+            {{$sel := .S.AIModel}}
+            {{range .AI.Models}}<option value="{{.Name}}" {{if eq .Name $sel}}selected{{end}}>{{.Name}}</option>{{end}}
+            {{if .AI.Download}}<option value="{{.AI.Suggested}}" {{if eq .AI.Suggested $sel}}selected{{end}}>{{.AI.Suggested}} (recommended, downloaded when you save)</option>{{end}}
+          </select>
+        </label>
+        <p class="hint" id="ai-note">{{if .AI.Download}}{{if .AI.GPU}}Picked for your graphics card ({{printf "%.0f" .AI.GPU}} GB). {{end}}The download takes a few minutes; documents are added without AI suggestions until it's done.{{end}}</p>
+      </div>
+      <div id="ai-missing" {{if .AI.Reachable}}hidden{{end}}>
+        <p>Ollama isn't running at <code id="ai-where">{{.AI.URL}}</code>.</p>
+        <div id="ai-install">{{if .AI.Install}}<p class="hint">To use AI suggestions, install it:</p>{{template "cmd" .AI.Install}}{{end}}</div>
+        <p class="hint">Then press <b>Check again</b>. You can also skip this and turn it on later in Settings.</p>
+      </div>
+      <div class="pull" id="pull" {{if not .Pull.Running}}hidden{{end}}>
+        <span id="pull-text">{{.Pull.Text}}</span> <progress id="pull-bar" max="100" value="{{.Pull.Percent}}"></progress>
+      </div>
+      {{with .Pull.Error}}<p class="hint warn">Downloading the model failed: {{.}}</p>{{end}}
+      <details class="disclosure">
+        <summary>Ollama on another computer</summary>
+        <label class="field"><span>Address</span><input name="ai_url" id="ai-url" value="{{.AI.URL}}" {{if $f}}disabled{{end}} spellcheck="false" autocomplete="off"></label>
+      </details>
+      <button class="btn small" type="button" data-ai-check>Check again</button>
+      {{template "fixednote" $f}}
+    </section>
+
+    {{if not .Setup}}
+    <section class="card">
+      <h2>Trash</h2>
+      {{$f := index .Fixed "trash_days"}}
+      <label class="field inline"><span>Delete documents in the trash for good after</span>
+        <span class="with-unit"><input type="number" name="trash_days" min="0" value="{{.S.TrashDays}}" {{if $f}}disabled{{end}}> days</span></label>
+      <p class="hint">0 keeps them until you empty the trash yourself.</p>
+      {{template "fixednote" $f}}
+    </section>
+    {{end}}
+
+    <div class="settings-foot">
+      <button class="btn primary">{{if .Setup}}Start using paperfull{{else}}Save{{end}}</button>
+    </div>
+  </form>
+</main>
+{{template "bottom"}}{{end}}

@@ -37,6 +37,9 @@ type Document struct {
 	// model). They become real once someone saves the document.
 	SuggestedSender string `json:"suggested_sender,omitempty"`
 	SuggestedType   string `json:"suggested_type,omitempty"`
+	// Deleted is when the document was moved to the trash (RFC 3339), "" if
+	// it isn't there. Its files are then in the trash folder.
+	Deleted string `json:"deleted,omitempty"`
 	// Snippet is HTML (escaped text with <mark> around hits); only set by Search.
 	Snippet string `json:"snippet,omitempty"`
 }
@@ -60,7 +63,7 @@ func (d *Document) TagIDs() []int64 {
 
 const docCols = `d.id, d.title, d.created, d.added, d.modified, d.correspondent_id, IFNULL(c.name,''),
  d.document_type_id, IFNULL(t.name,''), d.checksum, d.original_name, d.mime, d.path, d.archive_path,
- d.pages, d.inbox, d.notes, d.suggested_sender, d.suggested_type`
+ d.pages, d.inbox, d.notes, d.suggested_sender, d.suggested_type, d.deleted`
 
 const docJoins = ` FROM documents d
  LEFT JOIN correspondents c ON c.id = d.correspondent_id
@@ -74,7 +77,7 @@ func scanDoc(sc scanner, extra ...any) (*Document, error) {
 	var cname, tname, added, modified string
 	var inbox int
 	dest := []any{&d.ID, &d.Title, &d.Created, &added, &modified, &cid, &cname, &tid, &tname,
-		&d.Checksum, &d.OriginalName, &d.Mime, &d.Path, &d.ArchivePath, &d.Pages, &inbox, &d.Notes, &d.SuggestedSender, &d.SuggestedType}
+		&d.Checksum, &d.OriginalName, &d.Mime, &d.Path, &d.ArchivePath, &d.Pages, &inbox, &d.Notes, &d.SuggestedSender, &d.SuggestedType, &d.Deleted}
 	if err := sc.Scan(append(dest, extra...)...); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil, ErrNotFound
@@ -136,13 +139,41 @@ func (s *Store) GetDocument(ctx context.Context, id int64) (*Document, error) {
 	return d, s.loadTags(ctx, []*Document{d})
 }
 
-func (s *Store) DocumentByChecksum(ctx context.Context, sum string) (int64, bool, error) {
-	var id int64
-	err := s.db.QueryRowContext(ctx, `SELECT id FROM documents WHERE checksum = ?`, sum).Scan(&id)
+// DocumentByChecksum finds a document by the checksum of its original.
+// inTrash tells whether it is in the trash.
+func (s *Store) DocumentByChecksum(ctx context.Context, sum string) (id int64, inTrash, ok bool, err error) {
+	var deleted string
+	err = s.db.QueryRowContext(ctx, `SELECT id, deleted FROM documents WHERE checksum = ?`, sum).Scan(&id, &deleted)
 	if errors.Is(err, sql.ErrNoRows) {
-		return 0, false, nil
+		return 0, false, false, nil
 	}
-	return id, err == nil, err
+	return id, deleted != "", err == nil, err
+}
+
+// SetTrashed moves a document into the trash (deleted = the time) or out of
+// it (deleted = ""), together with the new places of its files.
+func (s *Store) SetTrashed(ctx context.Context, id int64, deleted, path, archive string) error {
+	_, err := s.db.ExecContext(ctx, `UPDATE documents SET deleted=?, path=?, archive_path=? WHERE id=?`, deleted, path, archive, id)
+	return err
+}
+
+// TrashedBefore lists documents moved to the trash before t.
+func (s *Store) TrashedBefore(ctx context.Context, t time.Time) ([]int64, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT id FROM documents WHERE deleted != '' AND deleted < ? ORDER BY id`,
+		t.UTC().Format(time.RFC3339))
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var ids []int64
+	for rows.Next() {
+		var id int64
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		ids = append(ids, id)
+	}
+	return ids, rows.Err()
 }
 
 type NewDocument struct {
@@ -338,7 +369,7 @@ func (s *Store) DeleteDocument(ctx context.Context, id int64) (*Document, error)
 // NextInbox returns the oldest inbox document other than the given one.
 func (s *Store) NextInbox(ctx context.Context, exclude int64) (int64, bool) {
 	var id int64
-	err := s.db.QueryRowContext(ctx, `SELECT id FROM documents WHERE inbox=1 AND id != ? ORDER BY added, id LIMIT 1`, exclude).Scan(&id)
+	err := s.db.QueryRowContext(ctx, `SELECT id FROM documents WHERE inbox=1 AND deleted='' AND id != ? ORDER BY added, id LIMIT 1`, exclude).Scan(&id)
 	return id, err == nil
 }
 
@@ -371,7 +402,7 @@ type TrainDoc struct {
 func (s *Store) EachTrainingDoc(ctx context.Context, fn func(TrainDoc)) error {
 	tags := map[int64][]int64{}
 	rows, err := s.db.QueryContext(ctx, `SELECT dt.document_id, dt.tag_id FROM document_tags dt
-	  JOIN documents d ON d.id = dt.document_id WHERE d.inbox = 0`)
+	  JOIN documents d ON d.id = dt.document_id WHERE d.inbox = 0 AND d.deleted = ''`)
 	if err != nil {
 		return err
 	}
@@ -388,7 +419,7 @@ func (s *Store) EachTrainingDoc(ctx context.Context, fn func(TrainDoc)) error {
 		return err
 	}
 	rows, err = s.db.QueryContext(ctx, `SELECT id, content, IFNULL(correspondent_id,0), IFNULL(document_type_id,0)
-	  FROM documents WHERE inbox = 0`)
+	  FROM documents WHERE inbox = 0 AND deleted = ''`)
 	if err != nil {
 		return err
 	}
@@ -412,7 +443,7 @@ type YearCount struct {
 
 // Years lists the years documents are dated in, newest first.
 func (s *Store) Years(ctx context.Context) ([]YearCount, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT substr(created,1,4) y, COUNT(*) FROM documents GROUP BY y ORDER BY y DESC`)
+	rows, err := s.db.QueryContext(ctx, `SELECT substr(created,1,4) y, COUNT(*) FROM documents WHERE deleted = '' GROUP BY y ORDER BY y DESC`)
 	if err != nil {
 		return nil, err
 	}
@@ -432,4 +463,32 @@ func (s *Store) Years(ctx context.Context) ([]YearCount, error) {
 func (s *Store) SetSuggestions(ctx context.Context, id int64, sender, typ string) error {
 	_, err := s.db.ExecContext(ctx, `UPDATE documents SET suggested_sender=?, suggested_type=? WHERE id=?`, sender, typ, id)
 	return err
+}
+
+// FileRef is where a document's files should be.
+type FileRef struct {
+	ID          int64
+	Title       string
+	Checksum    string
+	Path        string
+	ArchivePath string
+	Deleted     string // when it went to the trash, "" if it isn't there
+}
+
+// FileRefs lists the files of every document.
+func (s *Store) FileRefs(ctx context.Context) ([]FileRef, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT id, title, checksum, path, archive_path, deleted FROM documents ORDER BY id`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []FileRef
+	for rows.Next() {
+		var f FileRef
+		if err := rows.Scan(&f.ID, &f.Title, &f.Checksum, &f.Path, &f.ArchivePath, &f.Deleted); err != nil {
+			return nil, err
+		}
+		out = append(out, f)
+	}
+	return out, rows.Err()
 }

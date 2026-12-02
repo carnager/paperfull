@@ -49,7 +49,7 @@ func (in *Ingester) lockedPaths(id string) (pdf, note string) {
 func (in *Ingester) park(t *Task, checksum string) error {
 	in.mu.Lock()
 	for _, o := range in.tasks {
-		if o != t && o.Status == StatusPassword && o.checksum == checksum {
+		if o != t && (o.Status == StatusPassword || o.Status == StatusUnlocked) && o.checksum == checksum {
 			in.mu.Unlock()
 			return errors.New("the same file is already waiting for its password")
 		}
@@ -124,24 +124,49 @@ func (in *Ingester) lockedTask(id string) (*Task, error) {
 
 // Unlock decrypts a waiting PDF and queues it for normal processing. It
 // returns the new task. The stored original is the unlocked copy, so
-// previews and searching work without asking again.
+// previews and searching work without asking again. The locked copy is
+// only removed once the document is stored; if that fails, or paperfull
+// stops first, it waits for its password again.
 func (in *Ingester) Unlock(ctx context.Context, id, password string) (Task, error) {
-	t, err := in.lockedTask(id)
-	if err != nil {
-		return Task{}, err
+	in.mu.Lock()
+	t, ok := in.tasks[id]
+	if !ok || t.Status != StatusPassword {
+		in.mu.Unlock()
+		return Task{}, ErrNotLocked
 	}
+	t.Status = StatusUnlocked // claimed: a second click can't unlock it twice
+	in.mu.Unlock()
+	backToWaiting := func(note string) {
+		in.mu.Lock()
+		t.Status, t.Note = StatusPassword, note
+		in.mu.Unlock()
+		in.notify(t)
+	}
+
 	pdf, note := in.lockedPaths(id)
 	out := filepath.Join(in.TmpDir(), "unlocked-"+id+".pdf")
 	if err := ocr.DecryptPDF(ctx, pdf, out, password); err != nil {
+		backToWaiting(t.Note)
 		return Task{}, err
 	}
-	os.Remove(pdf)
-	os.Remove(note)
+	in.mu.Lock()
+	t.Note = ""
+	in.mu.Unlock()
 	in.setStatus(t, StatusUnlocked, nil, 0)
 	in.log.Info("PDF unlocked", "file", t.File)
 	opts := t.opts
 	opts.Source = t.Source
-	return in.Submit(out, t.File, opts, func(Task) { os.Remove(out) }), nil
+	return in.Submit(out, t.File, opts, func(next Task) {
+		os.Remove(out)
+		switch next.Status {
+		case StatusDone, StatusDuplicate:
+			os.Remove(pdf)
+			os.Remove(note)
+		default:
+			in.log.Warn("unlocked PDF couldn't be added, keeping the locked copy", "file", t.File, "err", next.Error)
+			backToWaiting("Unlocked, but it couldn't be added: " + next.Error)
+		}
+	}), nil
 }
 
 // Discard drops a document that was waiting for its password.

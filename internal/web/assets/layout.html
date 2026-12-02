@@ -30,11 +30,14 @@
     <div class="grow"></div>
     <nav class="nav subtle">
       <a href="/activity" class="{{if eq .Active "activity"}}on{{end}}"><svg class="i"><use href="#i-activity"/></svg><span>Activity</span>{{if .Locked}}<span class="count hot" title="Waiting for a password">{{.Locked}}</span>{{end}}</a>
+      <a href="/settings" class="{{if eq .Active "settings"}}on{{end}}"><svg class="i"><use href="#i-settings"/></svg><span>Settings</span>{{if .Problems}}<span class="count hot" title="Something needs attention">!</span>{{end}}</a>
+      <a href="/trash" class="{{if eq .Active "trash"}}on{{end}}"><svg class="i"><use href="#i-trash"/></svg><span>Trash</span>{{if .TrashCount}}<span class="count">{{.TrashCount}}</span>{{end}}</a>
       {{if .Auth}}<form method="post" action="/logout"><button class="navbtn"><svg class="i"><use href="#i-logout"/></svg><span>Sign out</span></button></form>{{end}}
     </nav>
   </aside>
   <div class="scrim" data-nav-close></div>
   <div class="main">
+    {{range .Problems}}<div class="banner{{if .Serious}} serious{{end}}">{{.Text}}{{if .Command}} Install it with <code>{{.Command}}</code>{{end}} <a href="/settings">Details</a></div>{{end}}
     <header class="mobilebar">
       <button class="iconbtn" type="button" data-nav-open aria-label="Menu"><svg class="i"><use href="#i-menu"/></svg></button>
       <a class="brand" href="/">{{template "logo"}}<span>paperfull</span></a>
@@ -107,6 +110,9 @@
 <symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
 <symbol id="i-menu" viewBox="0 0 24 24"><path d="M4 7h16M4 12h16M4 17h16"/></symbol>
 <symbol id="i-refresh" viewBox="0 0 24 24"><path d="M20 12a8 8 0 1 1-2.4-5.7M20 4v5h-5"/></symbol>
+<symbol id="i-restore" viewBox="0 0 24 24"><path d="M4 12a8 8 0 1 0 2.4-5.7M4 4v5h5"/></symbol>
+<symbol id="i-copy" viewBox="0 0 24 24"><rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15V6a2 2 0 0 1 2-2h9"/></symbol>
+<symbol id="i-settings" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/></symbol>
 <symbol id="i-trash" viewBox="0 0 24 24"><path d="M4 7h16M9.5 7V4.5h5V7M6.5 7l.9 12.2a1.5 1.5 0 0 0 1.5 1.3h6.2a1.5 1.5 0 0 0 1.5-1.3L17.5 7"/></symbol>
 <symbol id="i-lock" viewBox="0 0 24 24"><rect x="5" y="11" width="14" height="9.5" rx="2"/><path d="M8 11V8a4 4 0 0 1 8 0v3"/></symbol>
 <symbol id="i-sparkle" viewBox="0 0 24 24"><path d="M12 3.5l1.9 5.1 5.1 1.9-5.1 1.9L12 17.5l-1.9-5.1L5 10.5l5.1-1.9z"/></symbol>

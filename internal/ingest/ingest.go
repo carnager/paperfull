@@ -14,6 +14,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"runtime/debug"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -51,6 +52,9 @@ const (
 	StatusDone       = "done"
 	StatusFailed     = "failed"
 	StatusDuplicate  = "duplicate"
+	// StatusInterrupted: paperfull stopped while working on it. The file is
+	// left where it was and tried again on the next start.
+	StatusInterrupted = "interrupted"
 )
 
 type Task struct {
@@ -59,6 +63,7 @@ type Task struct {
 	Source     string     `json:"source,omitempty"`
 	Status     string     `json:"status"`
 	Error      string     `json:"error,omitempty"`
+	Note       string     `json:"note,omitempty"` // extra information for the user
 	DocumentID int64      `json:"document_id,omitempty"`
 	Queued     time.Time  `json:"queued"`
 	Finished   *time.Time `json:"finished,omitempty"`
@@ -82,25 +87,53 @@ type Ingester struct {
 	tasks map[string]*Task
 	order []string
 
-	fileMu sync.Mutex // guards moves inside the data dir
+	fileMu sync.Mutex   // guards moves inside the data dir
+	cfgMu  sync.RWMutex // guards the parts of cfg that Reconfigure changes
 
 	// OnTask, if set, is called whenever a task changes state.
 	OnTask func(Task)
 }
 
 func New(cfg Config, s *store.Store, cls *classify.Classifier, log *slog.Logger) (*Ingester, error) {
-	for _, d := range []string{"originals", "archive", "thumbs", "tmp", "locked"} {
+	for _, d := range []string{"originals", "archive", "thumbs", "tmp", "locked", "queue"} {
 		if err := os.MkdirAll(filepath.Join(cfg.DataDir, d), 0o755); err != nil {
 			return nil, err
 		}
 	}
+
 	in := &Ingester{
 		cfg: cfg, store: s, cls: cls, log: log,
 		queue: make(chan *Task, 10000),
 		tasks: map[string]*Task{},
 	}
 	in.restoreLocked()
+	in.restoreQueued()
 	return in, nil
+}
+
+// ClearTmp empties tmp/. Call it once on start, before Run: whatever is
+// there is left over from a previous run (work folders of interrupted jobs,
+// copies whose source is kept elsewhere).
+func (in *Ingester) ClearTmp() {
+	ents, _ := os.ReadDir(in.TmpDir())
+	for _, e := range ents {
+		os.RemoveAll(filepath.Join(in.TmpDir(), e.Name()))
+	}
+}
+
+// Reconfigure changes OCR languages, date order and the AI model while
+// paperfull runs. Jobs already running finish with the old settings.
+func (in *Ingester) Reconfigure(languages string, dayFirst bool, ai *llm.Client) {
+	in.cfgMu.Lock()
+	defer in.cfgMu.Unlock()
+	in.cfg.OCR.Languages, in.cfg.DayFirst, in.cfg.LLM = languages, dayFirst, ai
+}
+
+// conf is a consistent copy of the settings for one job.
+func (in *Ingester) conf() Config {
+	in.cfgMu.RLock()
+	defer in.cfgMu.RUnlock()
+	return in.cfg
 }
 
 func (in *Ingester) OriginalsDir() string { return filepath.Join(in.cfg.DataDir, "originals") }
@@ -122,6 +155,9 @@ func (in *Ingester) Run(ctx context.Context) {
 				case <-ctx.Done():
 					return
 				case t := <-in.queue:
+					if ctx.Err() != nil {
+						return // stopping; it's still queued on disk or in the folder
+					}
 					in.runTask(ctx, t)
 					// Page images can be large; give the memory back between jobs.
 					debug.FreeOSMemory()
@@ -139,14 +175,27 @@ func newID() string {
 }
 
 func (in *Ingester) enqueue(t *Task) *Task {
-	t.ID, t.Status, t.Queued, t.done = newID(), StatusQueued, time.Now(), make(chan struct{})
+	if t.ID == "" {
+		t.ID = newID()
+	}
+	t.Status, t.Queued, t.done = StatusQueued, time.Now(), make(chan struct{})
 	in.mu.Lock()
 	in.tasks[t.ID] = t
 	in.order = append(in.order, t.ID)
-	if len(in.order) > 1000 {
-		old := in.order[0]
-		in.order = in.order[1:]
-		delete(in.tasks, old)
+	// Forget old finished tasks, but never one that still needs something.
+	for len(in.order) > 1000 {
+		i := slices.IndexFunc(in.order, func(id string) bool {
+			switch in.tasks[id].Status {
+			case StatusQueued, StatusProcessing, StatusPassword, StatusUnlocked:
+				return false
+			}
+			return true
+		})
+		if i < 0 {
+			break
+		}
+		delete(in.tasks, in.order[i])
+		in.order = slices.Delete(in.order, i, i+1)
 	}
 	in.mu.Unlock()
 	in.notify(t)
@@ -243,6 +292,12 @@ func (in *Ingester) runTask(ctx context.Context, t *Task) {
 	}
 	var dup *DuplicateError
 	switch {
+	case err != nil && ctx.Err() != nil:
+		// Shutting down. Leave the source alone so it's picked up again.
+		in.setStatus(t, StatusInterrupted, err, 0)
+		in.log.Info("stopped before finishing, will try again on the next start", "file", t.File)
+		close(t.done)
+		return
 	case errors.As(err, &LockedError{}):
 		in.setStatus(t, StatusPassword, err, 0)
 		in.log.Warn("PDF needs a password, waiting", "file", t.File)
@@ -262,9 +317,15 @@ func (in *Ingester) runTask(ctx context.Context, t *Task) {
 	close(t.done)
 }
 
-type DuplicateError struct{ ExistingID int64 }
+type DuplicateError struct {
+	ExistingID int64
+	InTrash    bool
+}
 
 func (e *DuplicateError) Error() string {
+	if e.InTrash {
+		return fmt.Sprintf("this is document #%d, which is in the trash; restore it from there", e.ExistingID)
+	}
 	return fmt.Sprintf("duplicate of document #%d", e.ExistingID)
 }
 
@@ -286,10 +347,10 @@ func (in *Ingester) consume(ctx context.Context, t *Task) (int64, error) {
 	if err != nil {
 		return 0, err
 	}
-	if id, ok, err := in.store.DocumentByChecksum(ctx, sum); err != nil {
+	if id, trashed, ok, err := in.store.DocumentByChecksum(ctx, sum); err != nil {
 		return 0, err
 	} else if ok {
-		return 0, &DuplicateError{ExistingID: id}
+		return 0, &DuplicateError{ExistingID: id, InTrash: trashed}
 	}
 	mime, err := ocr.DetectMime(t.path)
 	if err != nil {
@@ -305,7 +366,8 @@ func (in *Ingester) consume(ctx context.Context, t *Task) (int64, error) {
 	}
 	defer os.RemoveAll(work)
 
-	res, err := ocr.Process(ctx, in.cfg.OCR, t.path, work)
+	cfg := in.conf()
+	res, err := ocr.Process(ctx, cfg.OCR, t.path, work)
 	if errors.Is(err, ocr.ErrPasswordRequired) {
 		return 0, in.park(t, sum)
 	}
@@ -329,10 +391,10 @@ func (in *Ingester) consume(ctx context.Context, t *Task) (int64, error) {
 	// behind the user's back.
 	var ai llm.Suggestion
 	var newSender, newType string
-	if in.cfg.LLM != nil {
+	if cfg.LLM != nil {
 		var sid, tid *int64
 		var aerr error
-		ai, sid, tid, aerr = in.AISuggest(ctx, res.Text)
+		ai, sid, tid, aerr = in.aiSuggest(ctx, cfg.LLM, res.Text)
 		if aerr != nil {
 			in.log.Warn("AI suggestion failed, continuing without", "file", t.File, "err", aerr)
 		} else {
@@ -370,7 +432,7 @@ func (in *Ingester) consume(ctx context.Context, t *Task) (int64, error) {
 		created = ai.Date
 	}
 	if created == "" {
-		created = classify.FindDate(res.Text, in.cfg.DayFirst)
+		created = classify.FindDate(res.Text, cfg.DayFirst)
 	}
 	if created == "" {
 		created = time.Now().Format("2006-01-02")
@@ -392,8 +454,10 @@ func (in *Ingester) consume(ctx context.Context, t *Task) (int64, error) {
 	if err != nil {
 		return 0, err
 	}
-	if err := in.placeNew(ctx, id, t.path, res.ArchivePath); err != nil {
-		in.store.DeleteDocument(context.Background(), id)
+	// The document is in the database now; finish placing its files even if
+	// paperfull is being stopped, so the two don't disagree.
+	if err := in.placeNew(context.WithoutCancel(ctx), id, t.path, res.ArchivePath); err != nil {
+		in.store.DeleteDocument(context.WithoutCancel(ctx), id)
 		return 0, fmt.Errorf("storing files: %w", err)
 	}
 	return id, nil
@@ -424,6 +488,10 @@ func (in *Ingester) placeNew(ctx context.Context, id int64, src, archive string)
 		}
 	}
 	if err := in.store.SetPaths(ctx, id, rel, arel); err != nil {
+		removeAndPrune(in.OriginalsDir(), rel)
+		if arel != "" {
+			removeAndPrune(in.ArchiveDir(), arel)
+		}
 		return err
 	}
 	in.makeThumb(ctx, id, rel, arel, d.Mime)
@@ -451,12 +519,15 @@ func (in *Ingester) reprocess(ctx context.Context, id int64) error {
 	if err != nil {
 		return err
 	}
+	if d.Deleted != "" {
+		return errors.New("this document is in the trash; restore it first")
+	}
 	work, err := os.MkdirTemp(in.TmpDir(), "job-")
 	if err != nil {
 		return err
 	}
 	defer os.RemoveAll(work)
-	res, err := ocr.Process(ctx, in.cfg.OCR, filepath.Join(in.OriginalsDir(), d.Path), work)
+	res, err := ocr.Process(ctx, in.conf().OCR, filepath.Join(in.OriginalsDir(), d.Path), work)
 	if err != nil {
 		return err
 	}
@@ -465,6 +536,10 @@ func (in *Ingester) reprocess(ctx context.Context, id int64) error {
 	}
 	in.fileMu.Lock()
 	defer in.fileMu.Unlock()
+	// Its files may have been renamed while OCR ran.
+	if d, err = in.store.GetDocument(ctx, id); err != nil {
+		return err
+	}
 	arel := d.ArchivePath
 	if res.ArchivePath != "" {
 		if arel == "" {
@@ -485,53 +560,65 @@ func (in *Ingester) reprocess(ctx context.Context, id int64) error {
 }
 
 // Relocate moves a document's files to match the filename format after its
-// metadata changed.
+// metadata changed. Either both files move and the database follows, or
+// nothing changes.
 func (in *Ingester) Relocate(ctx context.Context, id int64) error {
+	in.fileMu.Lock()
+	defer in.fileMu.Unlock()
 	d, err := in.store.GetDocument(ctx, id)
 	if err != nil {
 		return err
 	}
-	in.fileMu.Lock()
-	defer in.fileMu.Unlock()
-	base := in.renderPath(d)
-	rel := uniquePath(in.OriginalsDir(), base, filepath.Ext(d.Path), d.Path)
-	if rel != d.Path {
-		if err := moveFile(filepath.Join(in.OriginalsDir(), d.Path), filepath.Join(in.OriginalsDir(), rel)); err != nil {
+	if d.Path == "" || d.Deleted != "" {
+		return nil // not placed yet (Check deals with it), or in the trash
+	}
+	type move struct{ root, from, to string }
+	var done []move
+	undo := func() {
+		for i := len(done) - 1; i >= 0; i-- {
+			m := done[i]
+			if err := moveFile(filepath.Join(m.root, m.to), filepath.Join(m.root, m.from)); err != nil {
+				in.log.Error("moving file back", "from", m.to, "to", m.from, "err", err)
+				continue
+			}
+			pruneDirs(m.root, filepath.Dir(m.to))
+		}
+	}
+	do := func(root, from, to string) error {
+		if from == to {
+			return nil
+		}
+		if err := moveFile(filepath.Join(root, from), filepath.Join(root, to)); err != nil {
 			return err
 		}
-		pruneDirs(in.OriginalsDir(), filepath.Dir(d.Path))
+		done = append(done, move{root, from, to})
+		return nil
+	}
+	base := in.renderPath(d)
+	rel := uniquePath(in.OriginalsDir(), base, filepath.Ext(d.Path), d.Path)
+	if err := do(in.OriginalsDir(), d.Path, rel); err != nil {
+		return err
 	}
 	arel := d.ArchivePath
 	if arel != "" {
 		arel = uniquePath(in.ArchiveDir(), base, ".pdf", d.ArchivePath)
-		if arel != d.ArchivePath {
-			if err := moveFile(filepath.Join(in.ArchiveDir(), d.ArchivePath), filepath.Join(in.ArchiveDir(), arel)); err != nil {
-				return err
-			}
-			pruneDirs(in.ArchiveDir(), filepath.Dir(d.ArchivePath))
+		if err := do(in.ArchiveDir(), d.ArchivePath, arel); err != nil {
+			undo()
+			return err
 		}
 	}
-	if rel == d.Path && arel == d.ArchivePath {
+	if len(done) == 0 {
 		return nil
 	}
-	return in.store.SetPaths(ctx, id, rel, arel)
-}
-
-// Delete removes a document and its files.
-func (in *Ingester) Delete(ctx context.Context, id int64) error {
-	d, err := in.store.DeleteDocument(ctx, id)
-	if err != nil {
+	// Not the request's context: a closed browser tab mustn't leave the
+	// files moved and the database pointing at the old place.
+	if err := in.store.SetPaths(context.WithoutCancel(ctx), id, rel, arel); err != nil {
+		undo()
 		return err
 	}
-	in.fileMu.Lock()
-	defer in.fileMu.Unlock()
-	if d.Path != "" {
-		removeAndPrune(in.OriginalsDir(), d.Path)
+	for _, m := range done {
+		pruneDirs(m.root, filepath.Dir(m.from))
 	}
-	if d.ArchivePath != "" {
-		removeAndPrune(in.ArchiveDir(), d.ArchivePath)
-	}
-	os.Remove(in.ThumbPath(id))
 	return nil
 }
 
@@ -542,14 +629,18 @@ func isJunkName(file string) bool {
 }
 
 // AIEnabled reports whether a language model is configured.
-func (in *Ingester) AIEnabled() bool { return in.cfg.LLM != nil }
+func (in *Ingester) AIEnabled() bool { return in.conf().LLM != nil }
 
 // AISuggest asks the language model about a document and maps its answer
 // onto existing senders and types. senderID/typeID are set when the
 // suggestion matches something that already exists; the names in s are
 // then replaced by the existing spelling.
 func (in *Ingester) AISuggest(ctx context.Context, text string) (s llm.Suggestion, senderID, typeID *int64, err error) {
-	if in.cfg.LLM == nil {
+	return in.aiSuggest(ctx, in.conf().LLM, text)
+}
+
+func (in *Ingester) aiSuggest(ctx context.Context, model *llm.Client, text string) (s llm.Suggestion, senderID, typeID *int64, err error) {
+	if model == nil {
 		return s, nil, nil, errors.New("no AI model configured")
 	}
 	names := func(k store.Kind) []string {
@@ -561,7 +652,7 @@ func (in *Ingester) AISuggest(ctx context.Context, text string) (s llm.Suggestio
 		return out
 	}
 	start := time.Now()
-	s, err = in.cfg.LLM.Suggest(ctx, text, names(store.KindCorrespondent))
+	s, err = model.Suggest(ctx, text, names(store.KindCorrespondent))
 	if err != nil {
 		return s, nil, nil, err
 	}
