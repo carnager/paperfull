@@ -346,6 +346,8 @@ func TestTitleOnlyTypeGetsMonth(t *testing.T) {
 	e := newEnv(t, aiAnswers{
 		"Zahnarzt": {Sender: "Zahnarztpraxis", Type: "Rechnung", Title: "Rechnung", Date: "2023-03-14"},
 		"Strom":    {Sender: "Stadtwerke", Type: "Rechnung", Title: "Jahresrechnung Strom 2025", Date: "2026-03-11"},
+		"Gehalt":   {Sender: "Diakonie", Type: "Gehaltsmitteilung", Title: "Gehaltsmitteilung für Februar"},
+		"Mai":      {Sender: "Verein", Type: "Brief", Title: "Einladung Mitgliederversammlung", Date: "2024-05-02"},
 	})
 	e.setCfg(func(c *Config) { c.OCR.Languages = "deu+eng" })
 	if d := e.add("a.txt", "Zahnarzt Rechnung vom 14.03.2023"); d.Title != "Rechnung März 2023" {
@@ -353,5 +355,12 @@ func TestTitleOnlyTypeGetsMonth(t *testing.T) {
 	}
 	if d := e.add("b.txt", "Strom Jahresrechnung"); d.Title != "Jahresrechnung Strom 2025" {
 		t.Errorf("a real title stays: got %q", d.Title)
+	}
+	// A month without a year: the year from the text ("Februar 2021").
+	if d := e.add("c.txt", "Gehalt\nGehaltsmitteilung für Februar 2021"); d.Title != "Gehaltsmitteilung für Februar 2021" {
+		t.Errorf("month without year: got %q", d.Title)
+	}
+	if d := e.add("d.txt", "Mai Einladung"); d.Title != "Einladung Mitgliederversammlung" {
+		t.Errorf("no month in the title: leave it, got %q", d.Title)
 	}
 }

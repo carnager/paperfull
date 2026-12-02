@@ -768,11 +768,32 @@ var monthNames = map[string][12]string{
 	"nld": {"januari", "februari", "maart", "april", "mei", "juni", "juli", "augustus", "september", "oktober", "november", "december"},
 }
 
+// namesMonth reports whether a title names a month ("Februar", "July").
+func namesMonth(title string) bool {
+	for _, w := range strings.Fields(strings.ToLower(title)) {
+		w = strings.Trim(w, ".,;:()")
+		for _, names := range monthNames {
+			for _, m := range names {
+				if w == strings.ToLower(m) {
+					return true
+				}
+			}
+		}
+	}
+	return false
+}
+
 // specificTitle makes a title that is only the type ("Rechnung") tell
 // documents apart: "Rechnung März 2023". Small models often answer that way.
+// A title that names a month but no year ("Gehaltsmitteilung für
+// Februar") gets the year.
 func (in *Ingester) specificTitle(title, typ, date, text string) string {
 	t := store.NormalizeName(title)
-	if t == "" || (t != store.NormalizeName(typ) && strings.Contains(t, " ")) || strings.ContainsAny(t, "0123456789") {
+	if t == "" || strings.ContainsAny(t, "0123456789") {
+		return title
+	}
+	onlyType := t == store.NormalizeName(typ) || !strings.Contains(t, " ")
+	if !onlyType && !namesMonth(title) {
 		return title
 	}
 	if date == "" {
@@ -781,6 +802,9 @@ func (in *Ingester) specificTitle(title, typ, date, text string) string {
 	d, err := time.Parse("2006-01-02", date)
 	if err != nil {
 		return title
+	}
+	if !onlyType {
+		return fmt.Sprintf("%s %d", title, d.Year())
 	}
 	lang, _, _ := strings.Cut(in.conf().OCR.Languages, "+")
 	names, ok := monthNames[lang]
