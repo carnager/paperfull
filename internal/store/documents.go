@@ -40,6 +40,9 @@ type Document struct {
 	// Deleted is when the document was moved to the trash (RFC 3339), "" if
 	// it isn't there. Its files are then in the trash folder.
 	Deleted string `json:"deleted,omitempty"`
+	// AIPending: the AI didn't answer when the document was added; it is
+	// asked again when paperfull has nothing else to do.
+	AIPending bool `json:"ai_pending,omitempty"`
 	// Snippet is HTML (escaped text with <mark> around hits); only set by Search.
 	Snippet string `json:"snippet,omitempty"`
 }
@@ -63,7 +66,7 @@ func (d *Document) TagIDs() []int64 {
 
 const docCols = `d.id, d.title, d.created, d.added, d.modified, d.correspondent_id, IFNULL(c.name,''),
  d.document_type_id, IFNULL(t.name,''), d.checksum, d.original_name, d.mime, d.path, d.archive_path,
- d.pages, d.inbox, d.notes, d.suggested_sender, d.suggested_type, d.deleted`
+ d.pages, d.inbox, d.notes, d.suggested_sender, d.suggested_type, d.deleted, d.ai_retry != ''`
 
 const docJoins = ` FROM documents d
  LEFT JOIN correspondents c ON c.id = d.correspondent_id
@@ -77,7 +80,7 @@ func scanDoc(sc scanner, extra ...any) (*Document, error) {
 	var cname, tname, added, modified string
 	var inbox int
 	dest := []any{&d.ID, &d.Title, &d.Created, &added, &modified, &cid, &cname, &tid, &tname,
-		&d.Checksum, &d.OriginalName, &d.Mime, &d.Path, &d.ArchivePath, &d.Pages, &inbox, &d.Notes, &d.SuggestedSender, &d.SuggestedType, &d.Deleted}
+		&d.Checksum, &d.OriginalName, &d.Mime, &d.Path, &d.ArchivePath, &d.Pages, &inbox, &d.Notes, &d.SuggestedSender, &d.SuggestedType, &d.Deleted, &d.AIPending}
 	if err := sc.Scan(append(dest, extra...)...); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil, ErrNotFound
@@ -183,6 +186,7 @@ type NewDocument struct {
 	Pages                                                 int
 	Inbox                                                 bool
 	SuggestedSender, SuggestedType                        string
+	AIRetry                                               string
 }
 
 func (s *Store) InsertDocument(ctx context.Context, n NewDocument) (int64, error) {
@@ -193,10 +197,10 @@ func (s *Store) InsertDocument(ctx context.Context, n NewDocument) (int64, error
 	}
 	defer tx.Rollback()
 	res, err := tx.ExecContext(ctx, `INSERT INTO documents(title, content, created, added, modified,
-	  correspondent_id, document_type_id, checksum, original_name, mime, pages, inbox, suggested_sender, suggested_type)
-	  VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+	  correspondent_id, document_type_id, checksum, original_name, mime, pages, inbox, suggested_sender, suggested_type, ai_retry)
+	  VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
 		n.Title, n.Content, n.Created, now, now, nullable(n.CorrespondentID), nullable(n.DocumentTypeID),
-		n.Checksum, n.OriginalName, n.Mime, n.Pages, boolInt(n.Inbox), n.SuggestedSender, n.SuggestedType)
+		n.Checksum, n.OriginalName, n.Mime, n.Pages, boolInt(n.Inbox), n.SuggestedSender, n.SuggestedType, n.AIRetry)
 	if err != nil {
 		return 0, err
 	}

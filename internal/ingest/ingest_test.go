@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -29,6 +30,8 @@ type env struct {
 	in    *Ingester
 	dir   string
 	calls int
+	// aiDown makes the fake model fail, like a busy Ollama.
+	aiDown atomic.Bool
 }
 
 // aiAnswers maps a word in the document to the fake model's answer.
@@ -51,6 +54,10 @@ func newEnv(t *testing.T, answers aiAnswers) *env {
 	if answers != nil {
 		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			e.calls++
+			if e.aiDown.Load() {
+				http.Error(w, "busy", http.StatusServiceUnavailable)
+				return
+			}
 			var req struct {
 				Messages []struct{ Content string } `json:"messages"`
 			}

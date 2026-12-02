@@ -6,6 +6,7 @@ import (
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -89,6 +90,7 @@ type Ingester struct {
 
 	fileMu sync.Mutex   // guards moves inside the data dir
 	cfgMu  sync.RWMutex // guards the parts of cfg that Reconfigure changes
+	ai     aiGate       // one AI request at a time
 
 	// OnTask, if set, is called whenever a task changes state.
 	OnTask func(Task)
@@ -146,6 +148,11 @@ func (in *Ingester) ThumbPath(id int64) string {
 // Run starts the worker pool and blocks until ctx is done.
 func (in *Ingester) Run(ctx context.Context) {
 	var wg sync.WaitGroup
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		in.retryAILoop(ctx)
+	}()
 	for i := 0; i < max(in.cfg.Workers, 1); i++ {
 		wg.Add(1)
 		go func() {
@@ -391,12 +398,17 @@ func (in *Ingester) consume(ctx context.Context, t *Task) (int64, error) {
 	// behind the user's back.
 	var ai llm.Suggestion
 	var newSender, newType string
+	aiFailed := false
 	if cfg.LLM != nil {
 		var sid, tid *int64
 		var aerr error
-		ai, sid, tid, aerr = in.aiSuggest(ctx, cfg.LLM, res.Text)
+		ai, sid, tid, aerr = in.aiSuggest(ctx, cfg.LLM, res.Text, false)
 		if aerr != nil {
-			in.log.Warn("AI suggestion failed, continuing without", "file", t.File, "err", aerr)
+			if ctx.Err() != nil {
+				return 0, ctx.Err()
+			}
+			aiFailed = true
+			in.log.Warn("AI suggestion failed, storing it now and asking again later", "file", t.File, "err", aerr)
 		} else {
 			if ai.Sender != "" && o.CorrespondentID == nil && !classify.Strong(pred.CorrespondentFrom) {
 				if sid == nil || pred.CorrespondentID == nil || *sid != *pred.CorrespondentID {
@@ -445,11 +457,23 @@ func (in *Ingester) consume(ctx context.Context, t *Task) (int64, error) {
 		title = in.guessTitle(ctx, t.File, res.Text, pred)
 	}
 
+	retry := ""
+	if aiFailed {
+		// What the AI would have been allowed to decide, and what was used
+		// instead, so a later answer only replaces our own guesses.
+		b, _ := json.Marshal(aiRetry{
+			Sender: o.CorrespondentID == nil && !classify.Strong(pred.CorrespondentFrom), SenderWas: pred.CorrespondentID,
+			Type: o.DocumentTypeID == nil && !classify.Strong(pred.DocumentTypeFrom), TypeWas: pred.DocumentTypeID,
+			Title: strings.TrimSpace(o.Title) == "" && isJunkName(t.File), TitleWas: title,
+			Date: o.Created == "", DateWas: created,
+		})
+		retry = string(b)
+	}
 	id, err := in.store.InsertDocument(ctx, store.NewDocument{
 		Title: title, Content: res.Text, Created: created, Checksum: sum,
 		OriginalName: t.File, Mime: res.Mime, Pages: res.Pages, Inbox: true,
 		CorrespondentID: pred.CorrespondentID, DocumentTypeID: pred.DocumentTypeID, TagIDs: tags,
-		SuggestedSender: newSender, SuggestedType: newType,
+		SuggestedSender: newSender, SuggestedType: newType, AIRetry: retry,
 	})
 	if err != nil {
 		return 0, err
@@ -636,13 +660,19 @@ func (in *Ingester) AIEnabled() bool { return in.conf().LLM != nil }
 // suggestion matches something that already exists; the names in s are
 // then replaced by the existing spelling.
 func (in *Ingester) AISuggest(ctx context.Context, text string) (s llm.Suggestion, senderID, typeID *int64, err error) {
-	return in.aiSuggest(ctx, in.conf().LLM, text)
+	return in.aiSuggest(ctx, in.conf().LLM, text, true)
 }
 
-func (in *Ingester) aiSuggest(ctx context.Context, model *llm.Client, text string) (s llm.Suggestion, senderID, typeID *int64, err error) {
+// aiSuggest asks the model. urgent requests (someone is waiting for the
+// answer on screen) go ahead of background ones.
+func (in *Ingester) aiSuggest(ctx context.Context, model *llm.Client, text string, urgent bool) (s llm.Suggestion, senderID, typeID *int64, err error) {
 	if model == nil {
 		return s, nil, nil, errors.New("no AI model configured")
 	}
+	if err := in.ai.acquire(ctx, urgent); err != nil {
+		return s, nil, nil, err
+	}
+	defer in.ai.release()
 	names := func(k store.Kind) []string {
 		es, _ := in.store.ListEntities(ctx, k)
 		out := make([]string, len(es))

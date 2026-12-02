@@ -24,6 +24,7 @@
     <aside class="panel">
       <div class="panel-scroll">
         {{if .AI}}<button class="aibtn" type="button" data-ai="/api/documents/{{.Doc.ID}}/ai"><svg class="i"><use href="#i-sparkle"/></svg><span>Fill in with AI</span></button>{{end}}
+        {{if .Doc.AIPending}}<p class="hint">The AI didn't answer when this was added. paperfull asks again when it has nothing else to do, or press the button.</p>{{end}}
         <label class="field">
           <span>Title</span>
           <input name="title" value="{{.Doc.Title}}" required class="title-input" autocomplete="off">

@@ -206,8 +206,11 @@ proper title.
 
 With qwen3.6:35b-a3b on a 12 GB GPU this takes a second or two per document
 once the model is loaded (loading takes about 10 seconds).
-If Ollama isn't running, documents are processed as usual without
-suggestions. Older documents have a "Fill in with AI" button.
+If Ollama isn't running or doesn't answer in time (busy with another
+program, for example), documents are stored as usual and paperfull asks
+again once it has nothing else to do. Only fields that still hold its own
+guess are filled in; what you changed stays. Older documents have a
+"Fill in with AI" button, which goes ahead of documents being imported.
 
 ## Search
 

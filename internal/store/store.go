@@ -57,7 +57,8 @@ CREATE TABLE IF NOT EXISTS documents (
   notes TEXT NOT NULL DEFAULT '',
   suggested_sender TEXT NOT NULL DEFAULT '',
   suggested_type TEXT NOT NULL DEFAULT '',
-  deleted TEXT NOT NULL DEFAULT '' -- when it was moved to the trash, '' = not
+  deleted TEXT NOT NULL DEFAULT '', -- when it was moved to the trash, '' = not
+  ai_retry TEXT NOT NULL DEFAULT '' -- the AI didn't answer when it was added; what it may still fill in
 );
 CREATE INDEX IF NOT EXISTS documents_created ON documents(created);
 CREATE INDEX IF NOT EXISTS documents_corr ON documents(correspondent_id);
@@ -197,7 +198,7 @@ func migrate(db *sql.DB) error {
 		have[n] = true
 	}
 	rows.Close()
-	for _, col := range []string{"suggested_sender", "suggested_type", "deleted"} {
+	for _, col := range []string{"suggested_sender", "suggested_type", "deleted", "ai_retry"} {
 		if !have[col] {
 			if _, err := db.Exec(`ALTER TABLE documents ADD COLUMN ` + col + ` TEXT NOT NULL DEFAULT ''`); err != nil {
 				return err
