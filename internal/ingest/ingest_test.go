@@ -269,3 +269,11 @@ func (e *env) setCfg(f func(*Config)) {
 	defer e.in.cfgMu.Unlock()
 	f(&e.in.cfg)
 }
+
+func TestAIBirthDateIgnored(t *testing.T) {
+	e := newEnv(t, aiAnswers{"PersNr": {Sender: "Diakonie", Type: "Gehaltsabrechnung", Title: "Gehaltsabrechnung Januar 2022", Date: "1979-09-17"}})
+	d := e.add("payslip.txt", "Kd / Ak 1431 / 21 PersNr. 210122\nGeb.Dat. 17.09.1979 Versand\nErstellt 18.01.2022\nAbr.Mo. 01.2022")
+	if d.Created != "2022-01-18" {
+		t.Errorf("date of birth taken as the document's date: %s", d.Created)
+	}
+}

@@ -32,13 +32,60 @@ var (
 )
 
 type found struct {
-	pos  int
-	date time.Time
+	pos   int
+	date  time.Time
+	birth bool // labelled as a date of birth
 }
 
 // FindDate returns the first plausible date in the text as YYYY-MM-DD, or "".
-// dayFirst decides how 03/04/2024 is read (true = 3 April).
+// dayFirst decides how 03/04/2024 is read (true = 3 April). Dates of birth
+// ("Geb.Dat. 17.09.1979") are skipped: payslips and forms print them at
+// the top, but they're never what the document is from.
 func FindDate(text string, dayFirst bool) string {
+	best := found{pos: -1}
+	for _, h := range findDates(text, dayFirst) {
+		if !h.birth && (best.pos < 0 || h.pos < best.pos) {
+			best = h
+		}
+	}
+	if best.pos < 0 {
+		return ""
+	}
+	return best.date.Format("2006-01-02")
+}
+
+// IsBirthDate reports whether date (YYYY-MM-DD) appears in the text only
+// as someone's date of birth.
+func IsBirthDate(text, date string, dayFirst bool) bool {
+	seen := false
+	for _, h := range findDates(text, dayFirst) {
+		if h.date.Format("2006-01-02") != date {
+			continue
+		}
+		if !h.birth {
+			return false
+		}
+		seen = true
+	}
+	return seen
+}
+
+// Words that label a date of birth, lower case. Matched shortly before the
+// date on the same line.
+var birthLabel = regexp.MustCompile(`(geb\.|geboren|geburt|date of birth|birth ?date|\bborn\b|d\.o\.b|\bdob\b|né\(e\) le|née? le|data di nascita|fecha de nacimiento)`)
+
+func birthBefore(t string, pos int) bool {
+	start := max(0, pos-30)
+	before := t[start:pos]
+	// Only the label right before this date: not the line before, not
+	// another date's label ("Geb. 17.09.1979  Erstellt 18.01.2022").
+	if i := strings.LastIndexAny(before, "\n0123456789"); i >= 0 {
+		before = before[i+1:]
+	}
+	return birthLabel.MatchString(before)
+}
+
+func findDates(text string, dayFirst bool) []found {
 	if len(text) > 20000 {
 		text = text[:20000]
 	}
@@ -60,7 +107,7 @@ func FindDate(text string, dayFirst bool) string {
 		if dt.Day() != d || dt.After(now.AddDate(0, 0, 1)) {
 			return
 		}
-		hits = append(hits, found{pos, dt})
+		hits = append(hits, found{pos, dt, birthBefore(t, pos)})
 	}
 	for _, m := range reNumeric.FindAllStringSubmatchIndex(t, -1) {
 		a, b, y := atoi(t, m, 2), atoi(t, m, 4), atoi(t, m, 6)
@@ -82,16 +129,7 @@ func FindDate(text string, dayFirst bool) string {
 	for _, m := range reNameDay.FindAllStringSubmatchIndex(t, -1) {
 		addHit(m[2], atoi(t, m, 6), months[t[m[2]:m[3]]], atoi(t, m, 4))
 	}
-	if len(hits) == 0 {
-		return ""
-	}
-	best := hits[0]
-	for _, h := range hits[1:] {
-		if h.pos < best.pos {
-			best = h
-		}
-	}
-	return best.date.Format("2006-01-02")
+	return hits
 }
 
 func atoi(s string, m []int, i int) int {

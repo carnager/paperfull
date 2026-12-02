@@ -44,7 +44,7 @@ const systemPrompt = `You read the OCR text of a scanned document from someone's
 sender: who issued or sent the document (company, authority or person), exactly as named in the document, short everyday form without legal form or address, e.g. "Stadtwerke Musterstadt", "Finanzamt Musterstadt", "Allianz". NEVER the recipient the document is addressed to. Always answer with the sender from the document, even if it is not in the list of known senders. Use a known sender's spelling only when it is clearly the same organisation. Empty string only if the document names no sender at all.
 type: what kind of document it is, in the document's language, one or two words (e.g. Rechnung, Vertrag, Bescheid, Kontoauszug, Lohnabrechnung, Mahnung, Brief, Invoice).
 title: a short descriptive title in the document's language, 2 to 6 words, without the sender's name, e.g. "Jahresrechnung Strom 2025", "Einkommensteuerbescheid 2023".
-date: the date the document was issued as YYYY-MM-DD, or empty string.`
+date: the date the document was issued or created as YYYY-MM-DD, or empty string. Never a date of birth.`
 
 var schema = map[string]any{
 	"type": "object",

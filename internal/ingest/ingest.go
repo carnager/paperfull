@@ -683,6 +683,11 @@ func (in *Ingester) aiSuggest(ctx context.Context, model *llm.Client, text strin
 		return s, nil, nil, err
 	}
 	in.log.Info("AI suggestion", "sender", s.Sender, "type", s.Type, "title", s.Title, "date", s.Date, "took", time.Since(start).Round(time.Millisecond))
+	if dayFirst := in.conf().DayFirst; s.Date != "" && classify.IsBirthDate(text, s.Date, dayFirst) {
+		// Payslips and forms print the date of birth at the top.
+		s.Date = classify.FindDate(text, dayFirst)
+		in.log.Info("AI picked a date of birth, using the document's own date", "date", s.Date)
+	}
 	if s.Sender != "" {
 		if e, ok := in.store.FindSimilarEntity(ctx, store.KindCorrespondent, s.Sender); ok {
 			s.Sender, senderID = e.Name, &e.ID
