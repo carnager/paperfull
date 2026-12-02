@@ -2,6 +2,7 @@ package classify
 
 import (
 	"regexp"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -29,70 +30,159 @@ var (
 	reISO     = regexp.MustCompile(`(?:^|[^\d])(\d{4})-(\d{2})-(\d{2})(?:[^\d]|$)`)
 	reDayName = regexp.MustCompile(`(?:^|[^\pL\d])(\d{1,2})\.?\s*(` + monthAlt + `)\.?\s+(\d{4})(?:[^\d]|$)`)
 	reNameDay = regexp.MustCompile(`(?:^|[^\pL])(` + monthAlt + `)\.?\s+(\d{1,2})(?:st|nd|rd|th)?,?\s+(\d{4})(?:[^\d]|$)`)
+	// Only a month: "für August 2023", "Abr.Mo. 01.2022".
+	reMonthYear    = regexp.MustCompile(`(?:^|[^\pL\d.])(` + monthAlt + `)\.?\s+(\d{4})(?:[^\d]|$)`)
+	reNumMonthYear = regexp.MustCompile(`(?:^|[^\d.,/])(\d{1,2})[./](\d{4})(?:[^\d.,/]|$)`)
 )
 
+// A date found in the text, and how likely it is the one the document is
+// from: the lowest rank wins, the first in the text among equals.
 type found struct {
-	pos   int
-	date  time.Time
-	birth bool // labelled as a date of birth
+	pos     int
+	date    time.Time
+	monthly bool // only month and year were given
+	rank    rank
 }
 
-// FindDate returns the first plausible date in the text as YYYY-MM-DD, or "".
-// dayFirst decides how 03/04/2024 is read (true = 3 April). Dates of birth
-// ("Geb.Dat. 17.09.1979") are skipped: payslips and forms print them at
-// the top, but they're never what the document is from.
-func FindDate(text string, dayFirst bool) string {
-	best := found{pos: -1}
-	for _, h := range findDates(text, dayFirst) {
-		if !h.birth && (best.pos < 0 || h.pos < best.pos) {
-			best = h
-		}
-	}
-	if best.pos < 0 {
-		return ""
-	}
-	return best.date.Format("2006-01-02")
-}
+type rank int
 
-// IsBirthDate reports whether date (YYYY-MM-DD) appears in the text only
-// as someone's date of birth.
-func IsBirthDate(text, date string, dayFirst bool) bool {
-	seen := false
-	for _, h := range findDates(text, dayFirst) {
-		if h.date.Format("2006-01-02") != date {
-			continue
-		}
-		if !h.birth {
-			return false
-		}
-		seen = true
-	}
-	return seen
-}
+const (
+	rankIssue rank = iota // "Datum:", "Erstellt", "Musterstadt, den": when the letter was written
+	rankPlain             // a date without a label
+	rankMonth             // only a month: "für August 2023"
+	rankOld               // much older than the newest date in it: "Eintritt 01.02.10" on a 2023 payslip
+	rankOther             // due dates, periods, "Kunde seit", "Stand": a date, but not the letter's
+	rankBirth             // "Geb.Dat.": never the letter's date
+)
 
-// Words that label a date of birth, lower case. Matched shortly before the
-// date on the same line.
-var birthLabel = regexp.MustCompile(`(geb\.|geboren|geburt|date of birth|birth ?date|\bborn\b|d\.o\.b|\bdob\b|né\(e\) le|née? le|data di nascita|fecha de nacimiento)`)
+// Words before a date, lower case. Birth is checked first, then the
+// others: "Geburtsdatum" and "Fälligkeitsdatum" end in "datum" too. "Datum"
+// only counts on its own or in a few words that mean the letter's date:
+// payslips have "Eintritts-Datum", forms "Lieferdatum".
+var (
+	birthLabel = regexp.MustCompile(`(geb\.|geboren|geburt|date of birth|birth ?date|\bborn\b|d\.o\.b|\bdob\b|né\(e\) le|née? le|data di nascita|fecha de nacimiento)`)
+	otherLabel = regexp.MustCompile(`(fällig|faellig|zahlbar|\bbis\b|gültig|gueltig|\bgilt\b|\bab\b|\bseit\b|beginn|eintritt|austritt|zeitraum|laufzeit|ablauf|\bzum\b|kündigung|\bstand\b|liefer|leistung|\bdue\b|\bpayable\b|\bvalid\b|\buntil\b|\bsince\b|\bperiod\b|\bexpir|\bstart|\bto\b|^\s*[-–]\s*$)`)
+	monthLabel = regexp.MustCompile(`(monat|month|\bmo\.|\bfür\b|\bfuer\b|\bfor\b|abrechnung|periode)`)
+	issueLabel = regexp.MustCompile(`((^|[\s:(|])(rechnungs|ausstellungs|erstellungs|druck|brief|bescheid)?datum\b|(^|[\s:(|])date\b|erstellt|ausgestellt|\bden\b|\bdated\b|\bissued\b|\bcreated\b)`)
+)
 
-func birthBefore(t string, pos int) bool {
-	start := max(0, pos-30)
-	before := t[start:pos]
-	// Only the label right before this date: not the line before, not
-	// another date's label ("Geb. 17.09.1979  Erstellt 18.01.2022").
+// wordsBefore returns the few words right before pos on the same line,
+// up to the previous number: not the line before, not another date's label
+// ("Geb. 17.09.1979  Erstellt 18.01.2022"). Runs of spaces (tables) count
+// as one, and a word cut off at the start is dropped.
+func wordsBefore(t string, pos int) string {
+	before := t[max(0, pos-120):pos]
 	if i := strings.LastIndexAny(before, "\n0123456789"); i >= 0 {
 		before = before[i+1:]
 	}
-	return birthLabel.MatchString(before)
+	before = strings.Join(strings.Fields(before), " ")
+	if len(before) > 30 {
+		before = before[len(before)-30:]
+		if i := strings.IndexByte(before, ' '); i >= 0 {
+			before = before[i+1:]
+		} else {
+			before = ""
+		}
+	}
+	if strings.HasSuffix(t[:pos], " ") || strings.HasSuffix(t[:pos], "\t") {
+		before += " "
+	}
+	return before
+}
+
+func labelBefore(t string, pos int) rank {
+	before := wordsBefore(t, pos)
+	switch {
+	case birthLabel.MatchString(before):
+		return rankBirth
+	case otherLabel.MatchString(before):
+		return rankOther
+	case issueLabel.MatchString(before):
+		return rankIssue
+	}
+	return rankPlain
+}
+
+// FindDate returns the date the document is from as YYYY-MM-DD, or "".
+// dayFirst decides how 03/04/2024 is read (true = 3 April). A date labelled
+// as the letter's ("Datum:", "Erstellt", "Musterstadt, den") wins, then the
+// first one without a label, then a month ("für August 2023", as its first
+// day), then dates much older than the rest and due dates or periods. Dates
+// of birth ("Geb.Dat. 17.09.1979", printed at the top of payslips and
+// forms) are never used.
+func FindDate(text string, dayFirst bool) string {
+	h, ok := best(findDates(text, dayFirst))
+	if !ok {
+		return ""
+	}
+	return h.date.Format("2006-01-02")
+}
+
+func best(hits []found) (found, bool) {
+	var b found
+	ok := false
+	for _, h := range hits { // in text order
+		if h.rank < rankBirth && (!ok || h.rank < b.rank) {
+			b, ok = h, true
+		}
+	}
+	return b, ok
+}
+
+// CheckDate looks at a date someone else (the AI) picked. If it should be
+// replaced, it returns the date to use (may be "") and why; reason "" means
+// keep it. A date of birth is replaced. So is a due date, a period or an
+// old date when the text has a better one, and a date that isn't in the
+// text at all when the text has one labelled as the letter's.
+func CheckDate(text, date string, dayFirst bool) (string, string) {
+	if date == "" {
+		return "", ""
+	}
+	hits := findDates(text, dayFirst)
+	seen := rank(-1)
+	for _, h := range hits {
+		same := h.date.Format("2006-01-02") == date
+		if h.monthly {
+			same = h.date.Format("2006-01") == date[:min(7, len(date))]
+		}
+		if same && (seen < 0 || h.rank < seen) {
+			seen = h.rank
+		}
+	}
+	b, ok := best(hits)
+	use := ""
+	if ok {
+		use = b.date.Format("2006-01-02")
+	}
+	switch {
+	case use == date, seen >= 0 && seen <= rankPlain:
+		return "", ""
+	case seen == rankMonth:
+		// It guessed the day of a month the text names ("August 2023").
+		// Fine, unless the letter says exactly when it was written.
+		if b.rank == rankIssue {
+			return use, "the letter has its own date"
+		}
+		return "", ""
+	case seen == rankBirth:
+		return use, "date of birth"
+	case seen >= 0 && ok && b.rank <= rankMonth:
+		return use, "a due date, period or old date; the letter has a better one"
+	case seen < 0 && ok && b.rank == rankIssue:
+		return use, "not in the text; the letter has its own date"
+	}
+	return "", ""
 }
 
 func findDates(text string, dayFirst bool) []found {
 	if len(text) > 20000 {
 		text = text[:20000]
 	}
-	t := strings.ToLower(text)
+	// Text recognition sometimes reads "Juli" as "Julı".
+	t := strings.ReplaceAll(strings.ToLower(text), "ı", "i")
 	now := time.Now()
 	var hits []found
-	addHit := func(pos, y, m, d int) {
+	addHit := func(pos, y, m, d int, monthly bool) {
 		if y < 100 {
 			if y > now.Year()%100+1 {
 				y += 1900
@@ -107,7 +197,11 @@ func findDates(text string, dayFirst bool) []found {
 		if dt.Day() != d || dt.After(now.AddDate(0, 0, 1)) {
 			return
 		}
-		hits = append(hits, found{pos, dt, birthBefore(t, pos)})
+		r := labelBefore(t, pos)
+		if monthly && r == rankPlain {
+			r = rankMonth
+		}
+		hits = append(hits, found{pos, dt, monthly, r})
 	}
 	for _, m := range reNumeric.FindAllStringSubmatchIndex(t, -1) {
 		a, b, y := atoi(t, m, 2), atoi(t, m, 4), atoi(t, m, 6)
@@ -118,17 +212,44 @@ func findDates(text string, dayFirst bool) []found {
 		if mo > 12 && d <= 12 {
 			d, mo = mo, d
 		}
-		addHit(m[2], y, mo, d)
+		addHit(m[2], y, mo, d, false)
 	}
 	for _, m := range reISO.FindAllStringSubmatchIndex(t, -1) {
-		addHit(m[2], atoi(t, m, 2), atoi(t, m, 4), atoi(t, m, 6))
+		addHit(m[2], atoi(t, m, 2), atoi(t, m, 4), atoi(t, m, 6), false)
 	}
 	for _, m := range reDayName.FindAllStringSubmatchIndex(t, -1) {
-		addHit(m[2], atoi(t, m, 6), months[t[m[4]:m[5]]], atoi(t, m, 2))
+		addHit(m[2], atoi(t, m, 6), months[t[m[4]:m[5]]], atoi(t, m, 2), false)
 	}
 	for _, m := range reNameDay.FindAllStringSubmatchIndex(t, -1) {
-		addHit(m[2], atoi(t, m, 6), months[t[m[2]:m[3]]], atoi(t, m, 4))
+		addHit(m[2], atoi(t, m, 6), months[t[m[2]:m[3]]], atoi(t, m, 4), false)
 	}
+	for _, m := range reMonthYear.FindAllStringSubmatchIndex(t, -1) {
+		// "21. August 2024" is a whole date, found above.
+		if before := strings.TrimRight(t[:m[2]], " ."); before != "" && before[len(before)-1] >= '0' && before[len(before)-1] <= '9' {
+			continue
+		}
+		addHit(m[2], atoi(t, m, 4), months[t[m[2]:m[3]]], 1, true)
+	}
+	for _, m := range reNumMonthYear.FindAllStringSubmatchIndex(t, -1) {
+		// "01.2022" alone is too often a code in a table; it needs a label.
+		if monthLabel.MatchString(wordsBefore(t, m[2])) {
+			addHit(m[2], atoi(t, m, 4), atoi(t, m, 2), 1, true)
+		}
+	}
+	// Much older than the newest date in the document: an entry date, a
+	// form's version, a law cited. Only used if there's nothing else.
+	var newest time.Time
+	for _, h := range hits {
+		if h.rank != rankBirth && h.date.After(newest) {
+			newest = h.date
+		}
+	}
+	for i := range hits {
+		if (hits[i].rank == rankPlain || hits[i].rank == rankMonth) && hits[i].date.Before(newest.AddDate(-2, 0, 0)) {
+			hits[i].rank = rankOld
+		}
+	}
+	sort.SliceStable(hits, func(a, b int) bool { return hits[a].pos < hits[b].pos })
 	return hits
 }
 

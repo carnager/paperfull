@@ -41,7 +41,7 @@ type Suggestion struct {
 }
 
 const systemPrompt = `You read the OCR text of a scanned document from someone's personal archive and extract metadata. Answer with JSON only.
-sender: who issued or sent the document (company, authority or person), exactly as named in the document, short everyday form without legal form or address, e.g. "Stadtwerke Musterstadt", "Finanzamt Musterstadt", "Allianz". NEVER the recipient the document is addressed to. Always answer with the sender from the document, even if it is not in the list of known senders. Use a known sender's spelling only when it is clearly the same organisation. Empty string only if the document names no sender at all.
+sender: who issued or sent the document (company, authority or person), exactly as named in the document, short everyday form without legal form or address, e.g. "Stadtwerke Musterstadt", "Finanzamt Musterstadt", "Allianz". NEVER the recipient the document is addressed to. Always answer with the sender from the document, even if it is not in the list of known senders. Use a known sender's spelling only when it is clearly the same organisation. The text comes from text recognition and can have errors: if the sender appears several times (letterhead, footer, bank details), use the best readable one and write the name as it is really spelled. Empty string only if the document names no sender at all.
 type: what kind of document it is, in the document's language, one or two words (e.g. Rechnung, Vertrag, Bescheid, Kontoauszug, Lohnabrechnung, Mahnung, Brief, Invoice).
 title: a short descriptive title in the document's language, 2 to 6 words, without the sender's name, e.g. "Jahresrechnung Strom 2025", "Einkommensteuerbescheid 2023".
 date: the date the document was issued or created as YYYY-MM-DD, or empty string. Never a date of birth.`
@@ -86,43 +86,11 @@ func (c *Client) Suggest(ctx context.Context, text string, senders []string) (Su
 		return out, nil
 	}
 	user := "Known senders (for spelling only): " + limitList(senders, 300) + "\n\nDocument text:\n" + text
-	body, _ := json.Marshal(map[string]any{
-		"model":  c.Model,
-		"stream": false,
-		"format": schema,
-		// Thinking models (qwen3.x) would reason for many seconds before
-		// filling four fields; it doesn't help here. Ignored by others.
-		"think":      false,
-		"keep_alive": "15m",
-		"options":    map[string]any{"temperature": 0},
-		"messages": []map[string]string{
-			{"role": "system", "content": systemPrompt},
-			{"role": "user", "content": user},
-		},
-	})
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.URL+"/api/chat", bytes.NewReader(body))
+	content, err := c.chat(ctx, systemPrompt, user, schema)
 	if err != nil {
 		return out, err
 	}
-	req.Header.Set("Content-Type", "application/json")
-	resp, err := c.HTTP.Do(req)
-	if err != nil {
-		return out, fmt.Errorf("asking %s: %w", c.Model, err)
-	}
-	defer resp.Body.Close()
-	var r struct {
-		Message struct {
-			Content string `json:"content"`
-		} `json:"message"`
-		Error string `json:"error"`
-	}
-	if err := json.NewDecoder(resp.Body).Decode(&r); err != nil {
-		return out, fmt.Errorf("reading answer from %s: %w", c.Model, err)
-	}
-	if r.Error != "" {
-		return out, fmt.Errorf("%s: %s", c.Model, r.Error)
-	}
-	if err := json.Unmarshal([]byte(r.Message.Content), &out); err != nil {
+	if err := json.Unmarshal([]byte(content), &out); err != nil {
 		return out, fmt.Errorf("%s gave no usable answer: %w", c.Model, err)
 	}
 	out.Sender = clean(out.Sender, 80)
@@ -133,6 +101,102 @@ func (c *Client) Suggest(ctx context.Context, text string, senders []string) (Su
 		out.Date = ""
 	}
 	return out, nil
+}
+
+// chat sends one question and returns the model's answer, which follows
+// the JSON schema.
+func (c *Client) chat(ctx context.Context, system, user string, format any) (string, error) {
+	body, _ := json.Marshal(map[string]any{
+		"model":  c.Model,
+		"stream": false,
+		"format": format,
+		// Thinking models (qwen3.x) would reason for many seconds before
+		// filling a few fields; it doesn't help here. Ignored by others.
+		"think":      false,
+		"keep_alive": "15m",
+		"options":    map[string]any{"temperature": 0},
+		"messages": []map[string]string{
+			{"role": "system", "content": system},
+			{"role": "user", "content": user},
+		},
+	})
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.URL+"/api/chat", bytes.NewReader(body))
+	if err != nil {
+		return "", err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := c.HTTP.Do(req)
+	if err != nil {
+		return "", fmt.Errorf("asking %s: %w", c.Model, err)
+	}
+	defer resp.Body.Close()
+	var r struct {
+		Message struct {
+			Content string `json:"content"`
+		} `json:"message"`
+		Error string `json:"error"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&r); err != nil {
+		return "", fmt.Errorf("reading answer from %s: %w", c.Model, err)
+	}
+	if r.Error != "" {
+		return "", fmt.Errorf("%s: %s", c.Model, r.Error)
+	}
+	return r.Message.Content, nil
+}
+
+// What SameAs asks about.
+const (
+	AskType   = "type"
+	AskSender = "sender"
+)
+
+const sameAsSystem = `You keep a personal document archive tidy. You are given a new name and the names that already exist. Answer with JSON only: {"match": "<existing name>"} if the new name means the same thing as one existing name, else {"match": ""}. The match must be copied exactly from the list.`
+
+// SameAs asks whether a new document type or sender means the same as one
+// that exists ("Gehaltsmitteilung" and "Gehaltsabrechnung", "Melteser" and
+// "Malteser"). It returns the existing name, or "" if there is none. The
+// answer is only accepted if it is one of the existing names.
+func (c *Client) SameAs(ctx context.Context, what, name string, existing []string) (string, error) {
+	if name == "" || len(existing) == 0 {
+		return "", nil
+	}
+	var user string
+	switch what {
+	case AskType:
+		user = "Existing document types: " + limitList(existing, 300) + "\n\nNew document type: \"" + name + "\"\n\n" +
+			"Is the new type the same kind of document as one of the existing types: another word for it, a synonym, " +
+			"singular or plural, a different spelling? Someone filing papers would put both into the same folder. " +
+			"A more specific kind that is still the same thing counts (\"Stromrechnung\" is a \"Rechnung\"). " +
+			"Different kinds do not count, even if related (\"Mahnung\" is not a \"Rechnung\", \"Vertrag\" is not a \"Kündigung\")."
+	default:
+		user = "Existing senders: " + limitList(existing, 300) + "\n\nNew sender: \"" + name + "\"\n\n" +
+			"Is the new sender the same organisation or person as one of the existing senders: a different spelling, " +
+			"with or without legal form or department, an abbreviation, or a misspelling from text recognition " +
+			"(\"Melteser\" for \"Malteser\")? Different organisations that only share a word do not count " +
+			"(\"Stadtwerke Bonn\" is not \"Stadtwerke Köln\")."
+	}
+	content, err := c.chat(ctx, sameAsSystem, user, map[string]any{
+		"type":       "object",
+		"properties": map[string]any{"match": map[string]string{"type": "string"}},
+		"required":   []string{"match"},
+	})
+	if err != nil {
+		return "", err
+	}
+	var out struct {
+		Match string `json:"match"`
+	}
+	if err := json.Unmarshal([]byte(content), &out); err != nil {
+		return "", fmt.Errorf("%s gave no usable answer: %w", c.Model, err)
+	}
+	m := clean(out.Match, 200)
+	for _, e := range existing {
+		if strings.EqualFold(e, m) {
+			return e, nil
+		}
+	}
+	return "", nil // nothing, or a name that isn't in the list
 }
 
 func clean(s string, max int) string {

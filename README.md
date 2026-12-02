@@ -174,6 +174,14 @@ Deleting a document moves it to the trash, with its files in
 `data/trash/`. From there you can restore it or delete it for good. After
 30 days (`-trash-days`) it's deleted automatically.
 
+## Dates
+
+The document's date is the one labelled as such ("Datum:", "Erstellt",
+"Musterstadt, den …"), otherwise the first date in it, otherwise the month
+it names ("für August 2023"). Dates of birth, due dates, periods, "Kunde
+seit" and dates much older than the rest (an entry date on a payslip) are
+skipped. The AI's date is checked the same way.
+
 ## How sorting works
 
 Each sender, type and tag has a setting for when it's assigned on its own:
@@ -205,7 +213,10 @@ It suggests sender, type, title and date. A sender you already have is
 filled in directly, even if the letter spells it differently ("Stadtwerke
 Musterstadt GmbH" and "Stadtwerke Musterstadt" are the same). A new sender
 is only pre-filled and gets created when you press Done, so your list
-doesn't fill up with junk. The title comes from the AI too; the file name
+doesn't fill up with junk. If it comes up with a type or sender you don't
+have yet, paperfull asks it once more whether that's just another word for
+one you have ("Gehaltsmitteilung" for "Gehaltsabrechnung", "Melteser" for
+"Malteser"). The title comes from the AI too; the file name
 is only used when there is no AI answer (a title you give when uploading
 always wins).
 

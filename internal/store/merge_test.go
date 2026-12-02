@@ -54,3 +54,16 @@ func TestMergeEntity(t *testing.T) {
 		t.Errorf("unknown: %v", err)
 	}
 }
+
+func TestSimilarIgnoresLostUmlauts(t *testing.T) {
+	ctx := context.Background()
+	s, err := Open(filepath.Join(t.TempDir(), "db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	s.CreateEntity(ctx, KindCorrespondent, Entity{Name: "Ev. Kindertagesstätten gGmbH"})
+	if e, ok := s.FindSimilarEntity(ctx, KindCorrespondent, "Ev. Kindertagesstatten"); !ok || e.Name != "Ev. Kindertagesstätten gGmbH" {
+		t.Errorf("umlaut lost by OCR should still match: %v %v", e, ok)
+	}
+}

@@ -128,9 +128,13 @@ var nameNoise = map[string]bool{
 }
 
 // NormalizeName reduces a name to its distinctive words for comparison.
+var umlauts = strings.NewReplacer("ä", "a", "ö", "o", "ü", "u", "ß", "ss", "é", "e", "è", "e", "á", "a", "à", "a", "ó", "o", "ç", "c")
+
 func NormalizeName(s string) string {
 	var words []string
-	for _, w := range strings.FieldsFunc(strings.ToLower(s), func(r rune) bool { return !isAlnum(r) }) {
+	// Text recognition often loses umlauts: "Kindertagesstatten".
+	s = umlauts.Replace(strings.ToLower(s))
+	for _, w := range strings.FieldsFunc(s, func(r rune) bool { return !isAlnum(r) }) {
 		if !nameNoise[w] {
 			words = append(words, w)
 		}

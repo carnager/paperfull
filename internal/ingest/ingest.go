@@ -92,6 +92,9 @@ type Ingester struct {
 	cfgMu  sync.RWMutex // guards the parts of cfg that Reconfigure changes
 	ai     aiGate       // one AI request at a time
 
+	sameMu    sync.Mutex
+	sameCache map[string]string // sameAs answers
+
 	// OnTask, if set, is called whenever a task changes state.
 	OnTask func(Task)
 }
@@ -683,22 +686,73 @@ func (in *Ingester) aiSuggest(ctx context.Context, model *llm.Client, text strin
 		return s, nil, nil, err
 	}
 	in.log.Info("AI suggestion", "sender", s.Sender, "type", s.Type, "title", s.Title, "date", s.Date, "took", time.Since(start).Round(time.Millisecond))
-	if dayFirst := in.conf().DayFirst; s.Date != "" && classify.IsBirthDate(text, s.Date, dayFirst) {
-		// Payslips and forms print the date of birth at the top.
-		s.Date = classify.FindDate(text, dayFirst)
-		in.log.Info("AI picked a date of birth, using the document's own date", "date", s.Date)
+	if d, why := classify.CheckDate(text, s.Date, in.conf().DayFirst); why != "" {
+		// A date of birth, a due date, or one it made up although the
+		// letter says when it was written.
+		in.log.Info("not using the AI's date", "date", s.Date, "why", why, "instead", d)
+		s.Date = d
 	}
 	if s.Sender != "" {
 		if e, ok := in.store.FindSimilarEntity(ctx, store.KindCorrespondent, s.Sender); ok {
+			s.Sender, senderID = e.Name, &e.ID
+		} else if e, ok := in.sameAs(ctx, model, store.KindCorrespondent, s.Sender); ok {
 			s.Sender, senderID = e.Name, &e.ID
 		}
 	}
 	if s.Type != "" {
 		if e, ok := in.store.FindSimilarType(ctx, s.Type); ok {
 			s.Type, typeID = e.Name, &e.ID
+		} else if e, ok := in.sameAs(ctx, model, store.KindDocumentType, s.Type); ok {
+			s.Type, typeID = e.Name, &e.ID
 		}
 	}
 	return s, senderID, typeID, nil
+}
+
+// sameAs asks the model whether a new sender or type means one that
+// exists ("Gehaltsmitteilung" is the "Gehaltsabrechnung" you have), so the
+// list doesn't fill up with doubles. Answers are remembered until the list
+// changes. Failing is fine: then it's suggested as a new one.
+func (in *Ingester) sameAs(ctx context.Context, model *llm.Client, k store.Kind, name string) (*store.Entity, bool) {
+	es, err := in.store.ListEntities(ctx, k)
+	if err != nil || len(es) == 0 {
+		return nil, false
+	}
+	names := make([]string, len(es))
+	for i, e := range es {
+		names[i] = e.Name
+	}
+	what := llm.AskType
+	if k == store.KindCorrespondent {
+		what = llm.AskSender
+	}
+	key := what + "\x00" + store.NormalizeName(name) + "\x00" + strings.Join(names, "\x01")
+	in.sameMu.Lock()
+	match, known := in.sameCache[key]
+	in.sameMu.Unlock()
+	if !known {
+		start := time.Now()
+		if match, err = model.SameAs(ctx, what, name, names); err != nil {
+			in.log.Warn("asking the AI whether it's a known "+k.Singular(), "name", name, "err", err)
+			return nil, false
+		}
+		in.log.Info("AI compared with known "+string(k), "new", name, "same as", match, "took", time.Since(start).Round(time.Millisecond))
+		in.sameMu.Lock()
+		if in.sameCache == nil || len(in.sameCache) > 1000 {
+			in.sameCache = map[string]string{}
+		}
+		in.sameCache[key] = match
+		in.sameMu.Unlock()
+	}
+	if match == "" {
+		return nil, false
+	}
+	for i := range es {
+		if es[i].Name == match {
+			return &es[i], true
+		}
+	}
+	return nil, false
 }
 
 var junkName = regexp.MustCompile(`(?i)^(scan|scanned|img|image|dsc|pxl|doc|document|dokument|file|untitled|page|seite|brn[0-9a-f]+)?[\s_\-.]*[\d\s_\-.]*$`)

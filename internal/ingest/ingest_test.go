@@ -32,6 +32,9 @@ type env struct {
 	calls int
 	// aiDown makes the fake model fail, like a busy Ollama.
 	aiDown atomic.Bool
+	// same answers the "is it one we have?" question: new name -> existing.
+	same      map[string]string
+	sameCalls atomic.Int32
 }
 
 // aiAnswers maps a word in the document to the fake model's answer.
@@ -63,6 +66,18 @@ func newEnv(t *testing.T, answers aiAnswers) *env {
 			}
 			json.NewDecoder(r.Body).Decode(&req)
 			text := req.Messages[len(req.Messages)-1].Content
+			if strings.Contains(text, "New document type:") || strings.Contains(text, "New sender:") {
+				e.sameCalls.Add(1)
+				match := ""
+				for n, m := range e.same {
+					if strings.Contains(text, `"`+n+`"`) {
+						match = m
+					}
+				}
+				b, _ := json.Marshal(map[string]string{"match": match})
+				json.NewEncoder(w).Encode(map[string]any{"message": map[string]string{"content": string(b)}})
+				return
+			}
 			// Only the letter, not the list of known senders sent along with it.
 			if _, doc, ok := strings.Cut(text, "Document text:"); ok {
 				text = doc
@@ -275,5 +290,33 @@ func TestAIBirthDateIgnored(t *testing.T) {
 	d := e.add("payslip.txt", "Kd / Ak 1431 / 21 PersNr. 210122\nGeb.Dat. 17.09.1979 Versand\nErstellt 18.01.2022\nAbr.Mo. 01.2022")
 	if d.Created != "2022-01-18" {
 		t.Errorf("date of birth taken as the document's date: %s", d.Created)
+	}
+}
+
+func TestAIMapsSynonymsToExisting(t *testing.T) {
+	e := newEnv(t, aiAnswers{
+		"Gehalt":  {Sender: "Melteser Deutschland", Type: "Gehaltsmitteilung", Title: "Gehalt Januar"},
+		"Mahnung": {Sender: "Stadtwerke Bonn", Type: "Mahnung", Title: "Mahnung"},
+	})
+	e.same = map[string]string{"Gehaltsmitteilung": "Gehaltsabrechnung", "Melteser Deutschland": "Malteser"}
+	e.st.CreateEntity(e.ctx, store.KindDocumentType, store.Entity{Name: "Gehaltsabrechnung", Algorithm: "auto"})
+	e.st.CreateEntity(e.ctx, store.KindCorrespondent, store.Entity{Name: "Malteser", Algorithm: "auto"})
+
+	d := e.add("a.txt", "Gehalt für Januar, Datum: 31.01.2024")
+	if name(d.DocumentType) != "Gehaltsabrechnung" || d.SuggestedType != "" {
+		t.Errorf("synonym should land on the existing type, got %q (suggested %q)", name(d.DocumentType), d.SuggestedType)
+	}
+	if name(d.Correspondent) != "Malteser" {
+		t.Errorf("misspelt sender should land on the existing one, got %q (suggested %q)", name(d.Correspondent), d.SuggestedSender)
+	}
+	calls := e.sameCalls.Load()
+	e.add("b.txt", "Gehalt für Februar, Datum: 29.02.2024")
+	if e.sameCalls.Load() != calls {
+		t.Error("the same question should be answered from memory")
+	}
+	// Something really new stays a suggestion.
+	d = e.add("c.txt", "Mahnung, Datum: 01.03.2024")
+	if d.SuggestedType != "Mahnung" || d.DocumentType != nil || d.SuggestedSender != "Stadtwerke Bonn" {
+		t.Errorf("new type/sender should be suggested: %+v", d)
 	}
 }

@@ -167,3 +167,27 @@ func TestModelsAndSuggestion(t *testing.T) {
 		}
 	}
 }
+
+func TestSameAs(t *testing.T) {
+	var req map[string]any
+	srv := fakeOllama(t, `{"match":"gehaltsabrechnung"}`, &req)
+	c := New(srv.URL, "m")
+	got, err := c.SameAs(context.Background(), AskType, "Gehaltsmitteilung", []string{"Rechnung", "Gehaltsabrechnung"})
+	if err != nil || got != "Gehaltsabrechnung" {
+		t.Fatalf("got %q, %v", got, err)
+	}
+	msgs, _ := json.Marshal(req["messages"])
+	if !strings.Contains(string(msgs), "Gehaltsmitteilung") || !strings.Contains(string(msgs), "Rechnung, Gehaltsabrechnung") {
+		t.Errorf("question should name the new and existing types: %s", msgs)
+	}
+
+	// A name that isn't in the list is not accepted.
+	srv = fakeOllama(t, `{"match":"Lohnzettel"}`, nil)
+	if got, _ := New(srv.URL, "m").SameAs(context.Background(), AskType, "Gehaltsmitteilung", []string{"Rechnung"}); got != "" {
+		t.Errorf("invented name accepted: %q", got)
+	}
+	// Nothing to compare with: no question.
+	if got, err := New("http://127.0.0.1:1", "m").SameAs(context.Background(), AskSender, "X", nil); got != "" || err != nil {
+		t.Errorf("empty list: %q %v", got, err)
+	}
+}

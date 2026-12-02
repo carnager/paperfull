@@ -28,6 +28,21 @@ func TestFindDate(t *testing.T) {
 		{"Date of birth: March 5, 1980. Issued March 6, 2024", true, "2024-03-06"},
 		{"geboren am 3. März 1950", true, ""},
 		{"Osborne 12.03.2024", true, "2024-03-12"},
+		// A labelled letter date beats dates printed before it.
+		{"Kunde seit 01.04.2010\nMusterstadt, den 12.03.2024", true, "2024-03-12"},
+		{"Zeitraum 01.01.2023 - 31.12.2023\nDatum: 15.01.2024", true, "2024-01-15"},
+		{"Fälligkeitsdatum 20.03.2024 Rechnungsdatum 06.03.2024", true, "2024-03-06"},
+		{"Zahlbar bis 17.02.2024", true, "2024-02-17"}, // better than nothing
+		// From real letters: table headers, form versions, laws cited.
+		{"Austritt Besch.-Zeit\n.10 01.02.10 01.02.10 |\nGehaltsmitteilung für August 2023\nts-Datum 08.11.2015", true, "2023-08-01"},
+		{"Lieferdatum 08.11.2015\nGilt-ab 01.01.2016\nfür Juli 2021", true, "2021-07-01"},
+		{"(Stand:19.08.2024)\nSchreiben vom 05.11.2024 zur Vertrags-Nr.", true, "2024-11-05"},
+		{"24.03.2023\nnach dem Stand vom 17.03.23\nABl. L 321 vom 17.12.2018", true, "2023-03-24"},
+		{"Abr.Mo. 01.2022", true, "2022-01-01"},
+		{"07.2025 PV-AN 65,20 388,50", true, ""}, // a code in a table, not a month
+		{"Steinke für Julı 2020", true, "2020-07-01"},
+		{"             Lieferdatum                         08.11.2015\nfür Juli 2020", true, "2020-07-01"},
+		{"Seite 1 von 2, 21. August 2024", true, "2024-08-21"},
 	}
 	for _, c := range cases {
 		if got := FindDate(c.text, c.dayFirst); got != c.want {
@@ -36,16 +51,31 @@ func TestFindDate(t *testing.T) {
 	}
 }
 
-func TestIsBirthDate(t *testing.T) {
-	text := "Geb.Dat. 17.09.1979 Versand\nErstellt 18.01.2022"
-	if !IsBirthDate(text, "1979-09-17", true) {
-		t.Error("17.09.1979 is labelled as a date of birth")
+func TestCheckDate(t *testing.T) {
+	payslip := "Geb.Dat. 17.09.1979 Versand\nErstellt 18.01.2022\nAbr.Mo. 01.2022"
+	invoice := "Rechnungsdatum: 03.02.2024\nLeistungszeitraum 01.01.2024 - 31.01.2024\nZahlbar bis 17.02.2024"
+	cases := []struct {
+		text, date, want string
+		replaced         bool
+	}{
+		{payslip, "1979-09-17", "2022-01-18", true}, // date of birth
+		{payslip, "2022-01-18", "", false},          // the labelled one
+		{payslip, "2022-01-31", "2022-01-18", true}, // made up (end of the month) while the letter has a date
+		{invoice, "2024-02-17", "2024-02-03", true}, // due date
+		{invoice, "2024-01-01", "2024-02-03", true}, // start of the period
+		{invoice, "2024-01-31", "2024-02-03", true}, // end of the period ("- 31.01.2024")
+		{invoice, "2024-02-03", "", false},
+		{"Zahlbar bis 17.02.2024", "2024-02-17", "", false},   // nothing better
+		{"Hallo, am 12.03.2024 war", "2024-03-01", "", false}, // no labelled date: the AI may know better
+		{"Geb. 01.02.2020\nDatum: 01.02.2020", "2020-02-01", "", false},
+		{"Geburtsdatum 01.02.1980", "1980-02-01", "", true},                                            // birth, and nothing else: no date
+		{"Gehaltsmitteilung für August 2023\nEintritt 01.02.10", "2023-08-31", "", false},              // a day guessed for the month named: fine
+		{"Gehaltsmitteilung für August 2023\n.10 01.02.10 01.02.10", "2010-02-01", "2023-08-01", true}, // the old entry date
 	}
-	if IsBirthDate(text, "2022-01-18", true) || IsBirthDate(text, "2020-01-01", true) {
-		t.Error("only labelled dates count")
-	}
-	// The same date elsewhere without the label: it may be the real one.
-	if IsBirthDate("Geb. 01.02.2020\nDatum: 01.02.2020", "2020-02-01", true) {
-		t.Error("also appears as a plain date")
+	for _, c := range cases {
+		got, why := CheckDate(c.text, c.date, true)
+		if (why != "") != c.replaced || got != c.want {
+			t.Errorf("CheckDate(%q, %s) = %q (%q), want %q replaced=%v", c.text, c.date, got, why, c.want, c.replaced)
+		}
 	}
 }
