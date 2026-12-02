@@ -341,3 +341,17 @@ func TestDateFromFileWhenTextHasNone(t *testing.T) {
 		t.Errorf("text date should win: %s", d.Created)
 	}
 }
+
+func TestTitleOnlyTypeGetsMonth(t *testing.T) {
+	e := newEnv(t, aiAnswers{
+		"Zahnarzt": {Sender: "Zahnarztpraxis", Type: "Rechnung", Title: "Rechnung", Date: "2023-03-14"},
+		"Strom":    {Sender: "Stadtwerke", Type: "Rechnung", Title: "Jahresrechnung Strom 2025", Date: "2026-03-11"},
+	})
+	e.setCfg(func(c *Config) { c.OCR.Languages = "deu+eng" })
+	if d := e.add("a.txt", "Zahnarzt Rechnung vom 14.03.2023"); d.Title != "Rechnung März 2023" {
+		t.Errorf("title that is only the type: got %q", d.Title)
+	}
+	if d := e.add("b.txt", "Strom Jahresrechnung"); d.Title != "Jahresrechnung Strom 2025" {
+		t.Errorf("a real title stays: got %q", d.Title)
+	}
+}

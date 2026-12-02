@@ -10,15 +10,17 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"regexp"
 	"slices"
 	"strings"
 	"time"
+	"unicode"
 	"unicode/utf8"
 )
 
 type Client struct {
 	URL   string // e.g. http://127.0.0.1:11434
-	Model string // e.g. qwen3.6:35b-a3b
+	Model string // e.g. gemma4:e4b
 	HTTP  *http.Client
 }
 
@@ -41,9 +43,9 @@ type Suggestion struct {
 }
 
 const systemPrompt = `You read the OCR text of a scanned document from someone's personal archive and extract metadata. Answer with JSON only.
-sender: who issued or sent the document (company, authority or person), exactly as named in the document, short everyday form without legal form or address, e.g. "Stadtwerke Musterstadt", "Finanzamt Musterstadt", "Allianz". NEVER the recipient the document is addressed to. Always answer with the sender from the document, even if it is not in the list of known senders. Use a known sender's spelling only when it is clearly the same organisation. The text comes from text recognition and can have errors: if the sender appears several times (letterhead, footer, bank details), use the best readable one and write the name as it is really spelled. Empty string only if the document names no sender at all.
-type: what kind of document it is, in the document's language, one or two words (e.g. Rechnung, Vertrag, Bescheid, Kontoauszug, Lohnabrechnung, Mahnung, Brief, Invoice).
-title: a short descriptive title in the document's language, 2 to 6 words, without the sender's name, e.g. "Jahresrechnung Strom 2025", "Einkommensteuerbescheid 2023".
+sender: who issued or sent the document (company, authority or person), exactly as named in the document, short everyday form without legal form or address, e.g. "Stadtwerke Musterstadt", "Finanzamt Musterstadt", "Allianz". Never a form field, a signature line or a heading. NEVER the recipient the document is addressed to. Always answer with the sender from the document, even if it is not in the list of known senders. Use a known sender's spelling only when it is clearly the same organisation. The text comes from text recognition and can have errors: if the sender appears several times (letterhead, footer, bank details), use the best readable one and write the name as it is really spelled. Empty string only if the document names no sender at all.
+type: what kind of document it is, in the document's language, one or two words, as specific as a person filing it would say (e.g. Rechnung, Gehaltsabrechnung, Steuerbescheid, Kontoauszug, Vertrag, Mahnung, Vollmacht, Urkunde, Invoice). "Brief" or "Letter" only if nothing more specific fits.
+title: what this particular document is about, so it can be told apart from other documents of the same type: the subject, and the month or year it is about if it covers a period. In the document's language, 2 to 6 words. Not just the type on its own. Never the name of the person it is addressed to, no salutation ("Herrn", "Frau"), no sender, no reference numbers. Good: "Gehaltsabrechnung Juli 2021", "Einkommensteuerbescheid 2022", "Nebenkostenabrechnung 2019", "Rechnung Zahnreinigung", "Kostenvoranschlag Fahrradreparatur", "Kündigung Mobilfunkvertrag". Bad: "Rechnung", "Gehaltsmitteilung Herrn Max Mustermann", "Brief".
 date: the date the document was issued or created as YYYY-MM-DD, or empty string. Never a date of birth.`
 
 var schema = map[string]any{
@@ -94,8 +96,11 @@ func (c *Client) Suggest(ctx context.Context, text string, senders []string) (Su
 		return out, fmt.Errorf("%s gave no usable answer: %w", c.Model, err)
 	}
 	out.Sender = clean(out.Sender, 80)
+	if !looksLikeName(out.Sender) {
+		out.Sender = ""
+	}
 	out.Type = clean(out.Type, 40)
-	out.Title = clean(out.Title, 100)
+	out.Title = clean(dropSalutation(out.Title), 100)
 	out.Date = strings.TrimSpace(out.Date)
 	if _, err := time.Parse("2006-01-02", out.Date); err != nil || out.Date > time.Now().AddDate(0, 0, 1).Format("2006-01-02") {
 		out.Date = ""
@@ -199,6 +204,46 @@ func (c *Client) SameAs(ctx context.Context, what, name string, existing []strin
 	return "", nil // nothing, or a name that isn't in the list
 }
 
+// Small models put the addressee into titles ("Gehaltsmitteilung Herrn
+// Max Mustermann für Juli"); the name is on every letter, it says nothing.
+var salutation = regexp.MustCompile(`(?:\b(?:Herrn?|Frau|Mr\.?|Mrs\.?|Ms\.?)\s+)(?:\p{Lu}[\p{L}'-]*\.?\s*){1,3}`)
+
+func dropSalutation(s string) string {
+	return strings.Join(strings.Fields(salutation.ReplaceAllString(s, " ")), " ")
+}
+
+// formWords appear in form fields and signature lines, which small models
+// sometimes take for the sender.
+var formWords = regexp.MustCompile(`(?i)\b(unterschrift|signature|datum|date|ort)\b`)
+
+// looksLikeName rejects senders made of OCR debris ("WE R A i P S -") or
+// form fields ("Ort, Datum Unterschrift").
+func looksLikeName(s string) bool {
+	if s == "" || formWords.MatchString(s) {
+		return false
+	}
+	words := strings.Fields(s)
+	if len(words) <= 2 {
+		return true // "O2", "1&1", "AOK Nordwest"
+	}
+	letters, total := 0, 0
+	long := false
+	for _, w := range words {
+		n := 0
+		for _, r := range w {
+			total++
+			if unicode.IsLetter(r) {
+				letters++
+				n++
+			}
+		}
+		if n >= 3 {
+			long = true
+		}
+	}
+	return long && letters*10 >= total*6
+}
+
 func clean(s string, max int) string {
 	s = strings.Join(strings.Fields(s), " ")
 	s = strings.Trim(s, `"'.,;: `)
@@ -275,14 +320,17 @@ func Models(ctx context.Context, url string) ([]Model, error) {
 }
 
 // Recommended models, best first, with the GPU memory (GB) they need to run
-// at a decent speed. All handle German and English letters well.
+// at a decent speed next to a desktop, which takes a few GB itself. All
+// handle German and English letters well. Picked by comparing them on a
+// real archive (December 2026): gemma4:e4b got senders, types and titles
+// right more often than qwen2.5:7b and qwen3:8b, and was the fastest.
 var Recommended = []struct {
 	Name   string
 	NeedGB float64
 }{
-	{"qwen3.6:35b-a3b", 12},
-	{"qwen3:8b", 6},
-	{"qwen3:4b", 0},
+	{"qwen3.6:35b-a3b", 20},
+	{"gemma4:e4b", 6},
+	{"gemma4:e2b", 0},
 }
 
 // Suggest picks the model to offer: the best recommended one that is
@@ -290,6 +338,9 @@ var Recommended = []struct {
 // unknown, then the small one). download tells whether it must be fetched.
 func SuggestModel(installed []Model, gpuGB float64) (name string, download bool) {
 	for _, r := range Recommended {
+		if gpuGB > 0 && gpuGB < r.NeedGB {
+			continue // installed, but too big for this card: it would crawl
+		}
 		for _, m := range installed {
 			if m.Name == r.Name {
 				return r.Name, false

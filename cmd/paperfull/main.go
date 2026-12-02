@@ -119,7 +119,7 @@ func main() {
 	lang := fs.String("lang", env("PAPERFULL_OCR_LANG", ""), "tesseract languages, e.g. deu+eng [PAPERFULL_OCR_LANG] (usually set in the browser)")
 	dateOrder := fs.String("date-order", env("PAPERFULL_DATE_ORDER", ""), "how to read dates like 03/04/2024: DMY or MDY [PAPERFULL_DATE_ORDER] (usually set in the browser)")
 	llmURL := fs.String("ai", env("PAPERFULL_AI_URL", ""), "Ollama address for AI suggestions, e.g. http://127.0.0.1:11434; empty = off [PAPERFULL_AI_URL] (usually set in the browser)")
-	llmModel := fs.String("ai-model", env("PAPERFULL_AI_MODEL", "qwen3.6:35b-a3b"), "Ollama model to use [PAPERFULL_AI_MODEL] (usually set in the browser)")
+	llmModel := fs.String("ai-model", env("PAPERFULL_AI_MODEL", "gemma4:e4b"), "Ollama model to use [PAPERFULL_AI_MODEL] (usually set in the browser)")
 	trashDays := fs.Int("trash-days", envInt("PAPERFULL_TRASH_DAYS", 30), "deleted documents stay in the trash this many days; 0 = until you empty it [PAPERFULL_TRASH_DAYS] (usually set in the browser)")
 	fs.Parse(args)
 	ocr.ToolTimeout = *toolTimeout

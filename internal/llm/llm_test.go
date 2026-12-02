@@ -158,10 +158,19 @@ func TestModelsAndSuggestion(t *testing.T) {
 	if len(models) != 2 || models[0].Name != "qwen2.5:7b" {
 		t.Errorf("embedding model should be left out: %+v", models)
 	}
-	if name, dl := SuggestModel(models, 24); name != "qwen3:8b" || dl {
+	installed := append(models, Model{Name: "gemma4:e4b"})
+	if name, dl := SuggestModel(installed, 24); name != "gemma4:e4b" || dl {
 		t.Errorf("an installed recommended model should win: %s %v", name, dl)
 	}
-	for gb, want := range map[float64]string{24: "qwen3.6:35b-a3b", 8: "qwen3:8b", 4: "qwen3:4b", 0: "qwen3:4b"} {
+	// Installed but too big for the card (the 12 GB card that crawled).
+	big := []Model{{Name: "qwen3.6:35b-a3b"}, {Name: "qwen2.5:7b"}}
+	if name, dl := SuggestModel(big, 12); name != "gemma4:e4b" || !dl {
+		t.Errorf("a model too big for the card shouldn't be offered: %s %v", name, dl)
+	}
+	if name, _ := SuggestModel(big, 0); name != "qwen3.6:35b-a3b" {
+		t.Errorf("unknown card: take what's installed, got %s", name)
+	}
+	for gb, want := range map[float64]string{24: "qwen3.6:35b-a3b", 12: "gemma4:e4b", 8: "gemma4:e4b", 4: "gemma4:e2b", 0: "gemma4:e2b"} {
 		if name, dl := SuggestModel(nil, gb); name != want || !dl {
 			t.Errorf("%v GB: %s %v, want %s", gb, name, dl, want)
 		}
@@ -189,5 +198,26 @@ func TestSameAs(t *testing.T) {
 	// Nothing to compare with: no question.
 	if got, err := New("http://127.0.0.1:1", "m").SameAs(context.Background(), AskSender, "X", nil); got != "" || err != nil {
 		t.Errorf("empty list: %q %v", got, err)
+	}
+}
+
+func TestTitleAndSenderCleanup(t *testing.T) {
+	for in, want := range map[string]string{
+		"Gehaltsmitteilung Herrn Rasmus Steinke für Februar 2021": "Gehaltsmitteilung für Februar 2021",
+		"Schreiben an Frau Dr. Erika Musterfrau":                   "Schreiben an",
+		"Einkommensteuerbescheid 2022":                             "Einkommensteuerbescheid 2022",
+		"Frauenarzt Rechnung":                                      "Frauenarzt Rechnung",
+	} {
+		if got := dropSalutation(in); got != want {
+			t.Errorf("dropSalutation(%q) = %q, want %q", in, got, want)
+		}
+	}
+	for s, ok := range map[string]bool{
+		"Diakonie Wuppertal": true, "O2": true, "1&1": true, "AOK Nordwest": true, "LEG Wohnen NRW GmbH": true,
+		"WE R A i P S -": false, "Ort, Datum Unterschrift Erstbevollmächtigte": false, "": false,
+	} {
+		if looksLikeName(s) != ok {
+			t.Errorf("looksLikeName(%q) = %v", s, !ok)
+		}
 	}
 }

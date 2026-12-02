@@ -692,6 +692,7 @@ func (in *Ingester) aiSuggest(ctx context.Context, model *llm.Client, text strin
 		in.log.Info("not using the AI's date", "date", s.Date, "why", why, "instead", d)
 		s.Date = d
 	}
+	s.Title = in.specificTitle(s.Title, s.Type, s.Date, text)
 	if s.Sender != "" {
 		if e, ok := in.store.FindSimilarEntity(ctx, store.KindCorrespondent, s.Sender); ok {
 			s.Sender, senderID = e.Name, &e.ID
@@ -756,6 +757,38 @@ func (in *Ingester) sameAs(ctx context.Context, model *llm.Client, k store.Kind,
 }
 
 var junkName = regexp.MustCompile(`(?i)^(scan|scanned|img|image|dsc|pxl|doc|document|dokument|file|untitled|page|seite|brn[0-9a-f]+)?[\s_\-.]*[\d\s_\-.]*$`)
+
+// monthNames by OCR language, for titles.
+var monthNames = map[string][12]string{
+	"deu": {"Januar", "Februar", "März", "April", "Mai", "Juni", "Juli", "August", "September", "Oktober", "November", "Dezember"},
+	"eng": {"January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"},
+	"fra": {"janvier", "février", "mars", "avril", "mai", "juin", "juillet", "août", "septembre", "octobre", "novembre", "décembre"},
+	"spa": {"enero", "febrero", "marzo", "abril", "mayo", "junio", "julio", "agosto", "septiembre", "octubre", "noviembre", "diciembre"},
+	"ita": {"gennaio", "febbraio", "marzo", "aprile", "maggio", "giugno", "luglio", "agosto", "settembre", "ottobre", "novembre", "dicembre"},
+	"nld": {"januari", "februari", "maart", "april", "mei", "juni", "juli", "augustus", "september", "oktober", "november", "december"},
+}
+
+// specificTitle makes a title that is only the type ("Rechnung") tell
+// documents apart: "Rechnung März 2023". Small models often answer that way.
+func (in *Ingester) specificTitle(title, typ, date, text string) string {
+	t := store.NormalizeName(title)
+	if t == "" || (t != store.NormalizeName(typ) && strings.Contains(t, " ")) || strings.ContainsAny(t, "0123456789") {
+		return title
+	}
+	if date == "" {
+		date = classify.FindDate(text, in.conf().DayFirst)
+	}
+	d, err := time.Parse("2006-01-02", date)
+	if err != nil {
+		return title
+	}
+	lang, _, _ := strings.Cut(in.conf().OCR.Languages, "+")
+	names, ok := monthNames[lang]
+	if !ok {
+		names = monthNames["eng"]
+	}
+	return fmt.Sprintf("%s %s %d", title, names[d.Month()-1], d.Year())
+}
 
 // fileDate is the date for a document whose text has none: one in the file
 // name, else when the scanner made the PDF (unless its clock was reset),

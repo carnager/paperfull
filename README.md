@@ -206,8 +206,8 @@ move over and it is removed.
 ## AI suggestions
 
 If [Ollama](https://ollama.com) runs on your computer, the setup page finds
-it and offers a model that suits your graphics card (`qwen3.6:35b-a3b`
-with 12 GB or more, `qwen3:8b` with 6 GB, `qwen3:4b` otherwise). If the
+it and offers a model that suits your graphics card (`gemma4:e4b` with
+6 GB or more, `gemma4:e2b` otherwise, `qwen3.6:35b-a3b` from 20 GB). If the
 model isn't there yet, paperfull downloads it when you save. Ollama on
 another computer works too: enter its address under *Ollama on another
 computer*.
@@ -223,7 +223,7 @@ one you have ("Gehaltsmitteilung" for "Gehaltsabrechnung", "Melteser" for
 is only used when there is no AI answer (a title you give when uploading
 always wins).
 
-With qwen3.6:35b-a3b on a 12 GB GPU this takes a second or two per document
+With gemma4:e4b on a 12 GB GPU this takes a second or two per document
 once the model is loaded (loading takes about 10 seconds).
 If Ollama isn't running or doesn't answer in time (busy with another
 program, for example), documents are stored as usual and paperfull asks
