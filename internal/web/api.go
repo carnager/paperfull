@@ -712,6 +712,60 @@ func (s *Server) apiDeleteEntity(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusNoContent)
 }
 
+func (s *Server) apiMergeEntity(w http.ResponseWriter, r *http.Request) {
+	k, err := pathKind(r)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	id, err := pathID(r)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	var body struct {
+		Into int64 `json:"into"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil || body.Into == 0 {
+		writeError(w, http.StatusBadRequest, `send {"into": <id>}`)
+		return
+	}
+	if _, err := s.merge(r.Context(), k, id, body.Into); err != nil {
+		writeErr(w, err)
+		return
+	}
+	e, err := s.Store.GetEntity(r.Context(), k, body.Into)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, e)
+}
+
+// merge moves the documents of one tag, sender or type to another, removes
+// the first and renames files whose path contained its name.
+func (s *Server) merge(ctx context.Context, k store.Kind, from, into int64) (string, error) {
+	a, err := s.Store.GetEntity(ctx, k, from)
+	if err != nil {
+		return "", err
+	}
+	b, err := s.Store.GetEntity(ctx, k, into)
+	if err != nil {
+		return "", err
+	}
+	ids, err := s.Store.MergeEntity(ctx, k, from, into)
+	if err != nil {
+		return "", err
+	}
+	s.relocate(ctx, ids)
+	s.touched()
+	n := fmt.Sprintf("%d documents", len(ids))
+	if len(ids) == 1 {
+		n = "1 document"
+	}
+	return fmt.Sprintf("Merged “%s” into “%s” (%s)", a.Name, b.Name, n), nil
+}
+
 // relocateEntityDocs renames files of documents whose path may include the
 // entity's name.
 func (s *Server) relocateEntityDocs(ctx context.Context, k store.Kind, id int64) {

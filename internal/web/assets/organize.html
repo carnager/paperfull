@@ -50,7 +50,7 @@
 <dialog class="modal" id="dlg-{{.ID}}">
   <form method="post" action="/organize/{{$.Kind}}/{{.ID}}">
     <h2>Edit {{kindOne $.Kind}}</h2>
-    {{template "entfields" dict "E" . "Kind" $.Kind}}
+    {{template "entfields" dict "E" . "Kind" $.Kind "All" $.Entities}}
   </form>
 </dialog>
 {{end}}
@@ -86,6 +86,19 @@
   <p class="hint" data-hint-for="regex">For experts, e.g. <code>Policy\s+No\.\s*\d+</code></p>
   <label class="check"><input type="checkbox" name="case_sensitive" value="1" {{if $e}}{{if $e.CaseSensitive}}checked{{end}}{{end}}> Upper and lower case must match</label>
 </div>
+{{if $e}}{{if gt (len .All) 1}}
+<details class="disclosure merge">
+  <summary>Merge into another {{kindOne .Kind}}</summary>
+  <div class="merge-row">
+    <select name="into" aria-label="Merge into">
+      <option value="">Choose…</option>
+      {{range .All}}{{if ne .ID $e.ID}}<option value="{{.ID}}">{{.Name}}</option>{{end}}{{end}}
+    </select>
+    <button class="btn" formaction="/organize/{{.Kind}}/{{$e.ID}}/merge" formnovalidate data-confirm-title="Merge “{{$e.Name}}”?" data-confirm="Its documents get the {{kindOne .Kind}} you picked, and “{{$e.Name}}” is removed. That one keeps its name and settings.">Merge</button>
+  </div>
+  <p class="hint">For doubles like “Rechnung” and “Rechnungen”.</p>
+</details>
+{{end}}{{end}}
 <div class="modal-actions">
   {{if $e}}<button class="btn ghost danger left" formaction="/organize/{{.Kind}}/{{$e.ID}}/delete" formnovalidate data-confirm-title="Delete “{{$e.Name}}”?" data-confirm="Documents stay in your archive, they just lose this {{kindOne .Kind}}."><svg class="i"><use href="#i-trash"/></svg>Delete</button>{{end}}
   <button class="btn" type="button" data-close>Cancel</button>

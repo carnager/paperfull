@@ -2,6 +2,7 @@ package web
 
 import (
 	"context"
+	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
@@ -360,5 +361,41 @@ func TestSettingsPageRenders(t *testing.T) {
 	code, body := get(t, h, "/settings")
 	if code != 200 || strings.Contains(body, "template error") || !strings.Contains(body, "Who can open paperfull?") {
 		t.Fatalf("%d %s", code, body[:min(len(body), 400)])
+	}
+}
+
+func TestMergeTypes(t *testing.T) {
+	_, h, st := newServer(t)
+	ctx := context.Background()
+	a, _ := st.CreateEntity(ctx, store.KindDocumentType, store.Entity{Name: "Rechnung", Algorithm: "auto"})
+	b, _ := st.CreateEntity(ctx, store.KindDocumentType, store.Entity{Name: "Rechnungen", Algorithm: "auto"})
+	c, _ := st.CreateEntity(ctx, store.KindDocumentType, store.Entity{Name: "Invoice", Algorithm: "auto"})
+	st.InsertDocument(ctx, store.NewDocument{Title: "x", Created: "2024-01-01", Checksum: "x", DocumentTypeID: &b})
+
+	if code, body := get(t, h, "/organize/document_types"); code != 200 || !strings.Contains(body, "/merge") {
+		t.Fatalf("organize page should offer merging: %d", code)
+	}
+	rec := postForm(t, h, fmt.Sprintf("/organize/document_types/%d/merge", b), url.Values{"into": {fmt.Sprint(a)}})
+	if rec.Code != http.StatusSeeOther || !strings.Contains(rec.Header().Get("Location"), "Merged") {
+		t.Fatalf("merge: %d %s", rec.Code, rec.Header().Get("Location"))
+	}
+	if d, _ := st.GetDocument(ctx, 1); d.DocumentType == nil || d.DocumentType.ID != a {
+		t.Errorf("document should have the merged-into type, got %+v", d.DocumentType)
+	}
+	// Nothing picked: an error, nothing removed.
+	rec = postForm(t, h, fmt.Sprintf("/organize/document_types/%d/merge", c), url.Values{"into": {""}})
+	if !strings.Contains(rec.Header().Get("Location"), "err=") {
+		t.Errorf("merging without a target should say so: %s", rec.Header().Get("Location"))
+	}
+
+	req := httptest.NewRequest(http.MethodPost, fmt.Sprintf("/api/document_types/%d/merge", c), strings.NewReader(fmt.Sprintf(`{"into": %d}`, a)))
+	req.Header.Set("Content-Type", "application/json")
+	w := httptest.NewRecorder()
+	h.ServeHTTP(w, req)
+	if w.Code != 200 {
+		t.Fatalf("api merge: %d %s", w.Code, w.Body)
+	}
+	if es, _ := st.ListEntities(ctx, store.KindDocumentType); len(es) != 1 || es[0].Name != "Rechnung" {
+		t.Errorf("left: %+v", es)
 	}
 }

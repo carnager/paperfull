@@ -83,6 +83,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/{kind}/{id}", s.apiGetEntity)
 	mux.HandleFunc("PATCH /api/{kind}/{id}", s.apiUpdateEntity)
 	mux.HandleFunc("DELETE /api/{kind}/{id}", s.apiDeleteEntity)
+	mux.HandleFunc("POST /api/{kind}/{id}/merge", s.apiMergeEntity)
 
 	// HTML interface
 	mux.HandleFunc("GET /{$}", s.uiList)
@@ -101,6 +102,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /organize/{kind}", s.uiCreateEntity)
 	mux.HandleFunc("POST /organize/{kind}/{id}", s.uiUpdateEntity)
 	mux.HandleFunc("POST /organize/{kind}/{id}/delete", s.uiDeleteEntity)
+	mux.HandleFunc("POST /organize/{kind}/{id}/merge", s.uiMergeEntity)
 	mux.HandleFunc("GET /activity", s.uiActivity)
 	mux.HandleFunc("GET /setup", s.uiSetup)
 	mux.HandleFunc("POST /setup", s.uiSaveSettings)

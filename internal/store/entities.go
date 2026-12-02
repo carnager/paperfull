@@ -260,3 +260,62 @@ func boolInt(b bool) int {
 	}
 	return 0
 }
+
+// MergeEntity moves every document from one tag, sender or type to another
+// and removes the first. The one merged into keeps its name and matching
+// rule. It returns the ids of the documents that changed.
+func (s *Store) MergeEntity(ctx context.Context, k Kind, from, into int64) ([]int64, error) {
+	if !k.Valid() {
+		return nil, fmt.Errorf("invalid kind %q", k)
+	}
+	if from == into {
+		return nil, fmt.Errorf("can't merge a %s into itself", k.Singular())
+	}
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback()
+	for _, id := range []int64{from, into} {
+		var x int64
+		if err := tx.QueryRowContext(ctx, `SELECT id FROM `+string(k)+` WHERE id=?`, id).Scan(&x); err != nil {
+			if errors.Is(err, sql.ErrNoRows) {
+				return nil, ErrNotFound
+			}
+			return nil, err
+		}
+	}
+	ids, err := docsReferencing(ctx, tx, k, from)
+	if err != nil {
+		return nil, err
+	}
+	switch k {
+	case KindTag:
+		_, err = tx.ExecContext(ctx, `INSERT OR IGNORE INTO document_tags(document_id, tag_id)
+		  SELECT document_id, ? FROM document_tags WHERE tag_id = ?`, into, from)
+	case KindCorrespondent:
+		_, err = tx.ExecContext(ctx, `UPDATE documents SET correspondent_id=? WHERE correspondent_id=?`, into, from)
+	default:
+		_, err = tx.ExecContext(ctx, `UPDATE documents SET document_type_id=? WHERE document_type_id=?`, into, from)
+	}
+	if err != nil {
+		return nil, err
+	}
+	if len(ids) > 0 {
+		args := []any{nowStr()}
+		marks := make([]string, len(ids))
+		for i, id := range ids {
+			marks[i], args = "?", append(args, id)
+		}
+		if _, err := tx.ExecContext(ctx, `UPDATE documents SET modified=? WHERE id IN (`+strings.Join(marks, ",")+`)`, args...); err != nil {
+			return nil, err
+		}
+	}
+	if _, err := tx.ExecContext(ctx, `DELETE FROM `+string(k)+` WHERE id=?`, from); err != nil {
+		return nil, err
+	}
+	if err := reindexIDs(ctx, tx, ids); err != nil {
+		return nil, err
+	}
+	return ids, tx.Commit()
+}

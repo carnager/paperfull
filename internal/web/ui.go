@@ -783,6 +783,26 @@ func (s *Server) uiDeleteEntity(w http.ResponseWriter, r *http.Request) {
 	organizeRedirect(w, r, k, "Deleted", err)
 }
 
+func (s *Server) uiMergeEntity(w http.ResponseWriter, r *http.Request) {
+	k, err := pathKind(r)
+	if err != nil {
+		s.uiError(w, r, err)
+		return
+	}
+	id, err := pathID(r)
+	if err != nil {
+		s.uiError(w, r, err)
+		return
+	}
+	into, err := strconv.ParseInt(r.FormValue("into"), 10, 64)
+	if err != nil {
+		organizeRedirect(w, r, k, "", fmt.Errorf("pick the %s to merge into", kindOne(k)))
+		return
+	}
+	msg, err := s.merge(r.Context(), k, id, into)
+	organizeRedirect(w, r, k, msg, err)
+}
+
 // ---- activity, login ----
 
 func (s *Server) uiActivity(w http.ResponseWriter, r *http.Request) {

@@ -368,6 +368,9 @@ input[type=checkbox], input[type=radio] { accent-color: var(--accent); width: 16
 .disclosure summary::before { content: "›"; display: inline-block; transition: transform .15s; font-size: 1.1rem; line-height: 1; width: 10px; }
 .disclosure[open] summary::before { transform: rotate(90deg); }
 .disclosure summary::-webkit-details-marker { display: none; }
+.merge { margin-top: .9rem; }
+.merge-row { display: flex; gap: .5rem; margin-top: .6rem; }
+.merge-row select { flex: 1; min-width: 0; }
 .facts { display: grid; grid-template-columns: auto 1fr; gap: .35rem 1rem; font-size: .86rem; margin: .75rem 0 0; }
 .facts dt { color: var(--text-3); }
 .facts dd { margin: 0; overflow-wrap: anywhere; }

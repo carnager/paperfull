@@ -188,6 +188,10 @@ Each sender, type and tag has a setting for when it's assigned on its own:
 Rules always win. Learned guesses are only trusted when several similar
 documents agree.
 
+Ended up with doubles like "Rechnung" and "Rechnungen"? Open one under
+Senders, Types or Tags and use *Merge into another type*: its documents
+move over and it is removed.
+
 ## AI suggestions
 
 If [Ollama](https://ollama.com) runs on your computer, the setup page finds
@@ -268,6 +272,7 @@ curl -H "Authorization: Bearer $TOKEN" \
 | `GET /api/events` | live updates (server-sent events) |
 | `GET`, `POST /api/tags`, `/api/correspondents`, `/api/document_types` | list, create |
 | `GET`, `PATCH`, `DELETE /api/{kind}/{id}` | one tag, sender or type |
+| `POST /api/{kind}/{id}/merge` | move its documents to `{"into": id}` and remove it |
 
 `PATCH` takes `title`, `created` (YYYY-MM-DD), `notes`, `inbox`,
 `correspondent` and `document_type` (id, name or `null`), and `tags`,
